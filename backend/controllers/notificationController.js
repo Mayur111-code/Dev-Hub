@@ -1,63 +1,51 @@
 import Notification from "../model/Notification.js";
+import asyncHandler from "../utils/asyncHandler.js";
+import { publicUserFields } from "../utils/postPopulation.js";
 
-// Get all notifications for logged in user
-export const getMyNotifications = async (req, res) => {
-  try {
-    const list = await Notification.find({ user: req.user.id })
-      .populate("sender", "name avatar")
-      .populate("postId", "content")
-      .populate("projectId", "title")
-      .sort({ createdAt: -1 });
+const notificationPopulation = [
+  { path: "sender", select: publicUserFields },
+  { path: "postId", select: "title content" },
+  { path: "projectId", select: "title" },
+  { path: "questionId", select: "title" },
+];
 
-    res.json(list);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+export const getMyNotifications = asyncHandler(async (req, res) => {
+  const list = await Notification.find({ user: req.user.id })
+    .populate(notificationPopulation)
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
 
-// Mark a single notification as read
-export const markAsRead = async (req, res) => {
-  try {
-    await Notification.findByIdAndUpdate(req.params.id, { isRead: true });
-    res.json({ message: "Notification marked as read" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+  res.set("Cache-Control", "private, max-age=10");
+  return res.json(list);
+});
 
-// Mark all notifications for this user as read
-export const markAllRead = async (req, res) => {
-  try {
-    await Notification.updateMany(
-      { user: req.user.id, isRead: false },
-      { $set: { isRead: true } }
-    );
-    res.json({ message: "All notifications marked as read" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+export const getUnreadCount = asyncHandler(async (req, res) => {
+  const count = await Notification.countDocuments({ user: req.user.id, isRead: false });
+  return res.json({ count });
+});
 
-// DELETE NOTIFICATION
-export const deleteNotification = async (req, res) => {
-  try {
-    const noti = await Notification.findById(req.params.id);
+export const markAsRead = asyncHandler(async (req, res) => {
+  const notification = await Notification.findOneAndUpdate(
+    { _id: req.params.id, user: req.user.id },
+    { $set: { isRead: true } },
+    { new: true }
+  ).lean();
 
-    if (!noti) return res.status(404).json({ message: "Notification not found" });
+  if (!notification) return res.status(404).json({ message: "Notification not found" });
+  return res.json({ message: "Notification marked as read" });
+});
 
-    // sirf owner delete kar sakta hai
-    if (noti.user.toString() !== req.user.id) {
-      return res.status(403).json({ message: "Not allowed" });
-    }
+export const markAllRead = asyncHandler(async (req, res) => {
+  await Notification.updateMany(
+    { user: req.user.id, isRead: false },
+    { $set: { isRead: true } }
+  );
+  return res.json({ message: "All notifications marked as read" });
+});
 
-    await noti.deleteOne();
-
-    res.json({ message: "Notification deleted" });
-  } catch (err) {
-    console.error("Delete notification error:", err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+export const deleteNotification = asyncHandler(async (req, res) => {
+  const result = await Notification.deleteOne({ _id: req.params.id, user: req.user.id });
+  if (!result.deletedCount) return res.status(404).json({ message: "Notification not found" });
+  return res.json({ message: "Notification deleted" });
+});

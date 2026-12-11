@@ -3,26 +3,29 @@ import upload from "../middleware/upload.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import {
   followUser,
+  getBookmarks,
   getFollowers,
   getFollowing,
   getUserById,
+  toggleBookmark,
   unfollowUser,
   updateProfile,
 } from "../controllers/userController.js";
 
 const router = express.Router();
 
-// ---------------- STATIC ROUTES FIRST -----------------
+router.use(authMiddleware);
 
-router.put("/update", authMiddleware, upload.single("file"), updateProfile);
+router.put("/update", upload.single("file"), updateProfile);
+router.put("/follow/:id", followUser);
+router.put("/unfollow/:id", unfollowUser);
 
-router.put("/follow/:id", authMiddleware, followUser);
-router.put("/unfollow/:id", authMiddleware, unfollowUser);
+router.get("/followers/:id", getFollowers);
+router.get("/following/:id", getFollowing);
 
-router.get("/followers/:id", authMiddleware, getFollowers);
-router.get("/following/:id", authMiddleware, getFollowing);
+router.get("/bookmarks", getBookmarks);
+router.put("/bookmarks/:postId", toggleBookmark);
 
-// ---------------- DYNAMIC ROUTE LAST -------------------
-router.get("/:id", authMiddleware, getUserById);
+router.get("/:id", getUserById);
 
 export default router;

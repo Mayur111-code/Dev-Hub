@@ -1,28 +1,39 @@
 import axios from "axios";
 
+const configuredUrl = import.meta.env.VITE_API_URL?.trim();
+const baseURL = configuredUrl || "https://dev-hub-16hk.onrender.com/api";
 
 const API = axios.create({
-  baseURL: "https://dev-hub-16hk.onrender.com/api"
-  //"http://localhost:3000/api",
+  baseURL: baseURL.replace(/\/$/, ""),
+  timeout: 20_000,
+  headers: { Accept: "application/json" },
 });
 
+API.interceptors.request.use((config) => {
+  const token = localStorage.getItem("token");
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
 
 API.interceptors.response.use(
-  (res) => {
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const url = error?.config?.url || "";
 
-    return res;
-  },
-  (err) => {
-    console.error("API error", err.config && err.config.url, err.response && err.response.status, err.message);
-    return Promise.reject(err);
+    if (
+      status === 401 &&
+      !url.startsWith("/auth/login") &&
+      !url.startsWith("/auth/register") &&
+      localStorage.getItem("token")
+    ) {
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+      window.dispatchEvent(new CustomEvent("devhub:unauthorized"));
+    }
+
+    return Promise.reject(error);
   }
 );
-
-
-API.interceptors.request.use((req) => {
-  const token = localStorage.getItem("token");
-  if (token) req.headers.Authorization = `Bearer ${token}`;
-  return req;
-});
 
 export default API;

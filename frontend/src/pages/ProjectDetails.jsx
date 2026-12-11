@@ -1,363 +1,432 @@
-import { useEffect, useState } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useSelector } from "react-redux";
-import { motion, AnimatePresence } from "motion/react";
-import API from "../api/axios";
 import { toast } from "sonner";
-import Navbar from "../components/layout/Navbar";
-import timeAgo from "../utils/timeAgo";
-import ApplyModal from "../components/modals/ApplyModal";
 import {
-  Users, Edit3, Trash2, CheckCircle2,
-  Plus, Info, MessageSquare, Shield, ArrowLeft
+  ArrowLeft,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  Github,
+  Heart,
+  MessageCircle,
+  Pencil,
+  Send,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
 } from "lucide-react";
+import { projects as projectsService } from "../api/services";
+import { invalidateQueries } from "../api/queryCache";
+import { useCachedQuery } from "../hooks/useCachedQuery";
+import { getErrorMessage } from "../utils/apiError";
+import { cx } from "../utils/cx";
+import { formatCount, formatDate, safeExternalUrl, truncate } from "../utils/format";
+import { getId } from "../utils/postHelpers";
+import timeAgo from "../utils/timeAgo";
+import Avatar from "../components/ui/Avatar";
+import { Badge } from "../components/ui/Badge";
+import { Button, ButtonLink, IconButton } from "../components/ui/Button";
+import { Input } from "../components/ui/Field";
+import { EmptyState, ErrorState, LoadingState } from "../components/ui/States";
+import SectionCard from "../components/ui/SectionCard";
+import TagList from "../components/feed/TagList";
+import ApplyModal from "../components/modals/ApplyModal";
+
+const statusTone = {
+  open: "brand",
+  "in-progress": "warning",
+  completed: "success",
+};
 
 export default function ProjectDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const authUser = useSelector((s) => s.user.user);
-  const authId = authUser?._id || localStorage.getItem("userId");
+  const authUser = useSelector((state) => state.user.user);
+  const { data, loading, error, refresh, setData } = useCachedQuery(
+    `project:${id}`,
+    () => projectsService.byId(id),
+    { ttl: 60_000 }
+  );
 
-  const [project, setProject] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [openApply, setOpenApply] = useState(false);
+  const [liked, setLiked] = useState(false);
+  const [likes, setLikes] = useState([]);
+  const [liking, setLiking] = useState(false);
+  const [comment, setComment] = useState("");
+  const [commenting, setCommenting] = useState(false);
+  const [applyOpen, setApplyOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
 
-  const fetchProject = async () => {
+  const project = data;
+  const owner = project?.owner || {};
+  const ownerId = getId(owner);
+  const isOwner = Boolean(authUser?._id && ownerId === String(authUser._id));
+  const team = project?.team || [];
+  const requests = project?.requests || [];
+  const comments = project?.comments || [];
+  const isMember = team.some((member) => getId(member) === String(authUser?._id));
+  const hasApplied = Boolean(project?.viewerHasApplied);
+  const github = safeExternalUrl(project?.githubUrl);
+  const live = safeExternalUrl(project?.liveUrl);
+  const image = safeExternalUrl(project?.image);
+  const technologies = project?.techStack?.length ? project.techStack : project?.tags || [];
+  const pendingRequests = requests.filter((request) => request.status === "pending");
+  const maxTeamSize = project?.teamSize || 1;
+  const capacity = Math.min(100, (team.length / Math.max(1, maxTeamSize)) * 100);
+
+  useEffect(() => {
+    setLikes(project?.likes || []);
+    setLiked(Boolean(project?.viewerHasLiked));
+  }, [project?._id, project?.likes, project?.viewerHasLiked]);
+
+  const applyProject = useCallback((updated) => {
+    setData((previous) => previous ? { ...previous, ...updated } : updated);
+  }, [setData]);
+
+  const toggleLike = async () => {
+    if (liking || !project) return;
+    const previous = { liked, likes };
+    const nextLiked = !liked;
+    const optimistic = nextLiked
+      ? [...likes, authUser]
+      : likes.filter((like) => getId(like) !== String(authUser?._id));
+
+    setLiking(true);
+    setLiked(nextLiked);
+    setLikes(optimistic);
     try {
-      setLoading(true);
-      const { data } = await API.get(`/projects/${id}`);
-      setProject(data);
-    } catch (err) {
-      toast.error("Failed to load project details");
-      navigate("/projects");
+      const result = await projectsService.like(id);
+      setLikes(result.likes || optimistic);
+      setLiked(Boolean(result.liked ?? nextLiked));
+      applyProject({ likes: result.likes || optimistic, viewerHasLiked: result.liked ?? nextLiked });
+      invalidateQueries("projects:list");
+      invalidateQueries("meta:");
+    } catch (errorResponse) {
+      setLiked(previous.liked);
+      setLikes(previous.likes);
+      toast.error(getErrorMessage(errorResponse, "Could not update like"));
     } finally {
-      setLoading(false);
+      setLiking(false);
     }
   };
 
-  useEffect(() => { fetchProject(); }, [id]);
-
-  const deleteProject = async () => {
-    if (!window.confirm("Are you sure you want to delete this project?")) return;
+  const addComment = async (event) => {
+    event.preventDefault();
+    const value = comment.trim();
+    if (!value || commenting) return;
+    setCommenting(true);
     try {
-      await API.delete(`/projects/delete/${id}`);
-      toast.success("Project deleted successfully");
-      navigate("/projects");
-    } catch {
-      toast.error("Failed to delete project");
+      const result = await projectsService.addComment(id, { text: value });
+      applyProject(result.project);
+      invalidateQueries("projects:list");
+      setComment("");
+      toast.success("Comment added");
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not add comment"));
+    } finally {
+      setCommenting(false);
+    }
+  };
+
+  const deleteComment = async (commentId) => {
+    if (!window.confirm("Delete this comment?")) return;
+    try {
+      const result = await projectsService.deleteComment(id, commentId);
+      applyProject(result.project);
+      invalidateQueries("projects:list");
+      toast.info("Comment removed");
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not delete comment"));
     }
   };
 
   const acceptRequest = async (requestId) => {
+    setProcessing(true);
     try {
-      setProcessing(true);
-      const { data } = await API.put(`/projects/accept/${id}/${requestId}`);
-      toast.success("Member added! 🎉");
-      setProject(data.project || data);
-    } catch {
-      toast.error("Failed to accept request");
+      const result = await projectsService.accept(id, requestId);
+      applyProject(result.project);
+      invalidateQueries("projects:list");
+      toast.success("Developer added to the team");
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not accept request"));
     } finally {
       setProcessing(false);
     }
   };
 
   const rejectRequest = async (requestId) => {
+    setProcessing(true);
     try {
-      setProcessing(true);
-      const { data } = await API.put(`/projects/reject/${id}/${requestId}`);
-      toast.info("Request rejected");
-      setProject(data.project || data);
-    } catch {
-      toast.error("Failed to reject");
+      const result = await projectsService.reject(id, requestId);
+      applyProject(result.project);
+      toast.info("Application declined");
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not reject request"));
     } finally {
       setProcessing(false);
     }
   };
 
+  const removeMember = async (userId) => {
+    if (!window.confirm("Remove this developer from the project team?")) return;
+    try {
+      const result = await projectsService.removeMember(id, userId);
+      applyProject(result.project);
+      toast.info("Team member removed");
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not remove team member"));
+    }
+  };
+
+  const deleteProject = async () => {
+    if (!window.confirm("Delete this project permanently?")) return;
+    try {
+      await projectsService.remove(id);
+      invalidateQueries("projects:");
+      invalidateQueries("meta:");
+      toast.success("Project removed");
+      navigate("/projects");
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not delete project"));
+    }
+  };
+
   if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 flex flex-col items-center justify-center">
-        <Navbar />
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-          className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full mb-4"
-        />
-        <motion.p
-          className="text-slate-400 font-semibold"
-          animate={{ opacity: [0.6, 1, 0.6] }}
-          transition={{ duration: 1.5, repeat: Infinity }}
-        >
-          Loading project…
-        </motion.p>
-      </div>
-    );
+    return <div className="page-container"><LoadingState label="Loading project…" /></div>;
   }
-
+  if (error) {
+    return <div className="page-container"><ErrorState onRetry={refresh} description="This project could not be loaded." /></div>;
+  }
   if (!project) {
-    return (
-      <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 flex items-center justify-center">
-        <Navbar />
-        <div className="text-slate-400 font-bold text-xl">Project Not Found</div>
-      </div>
-    );
+    return <div className="page-container"><EmptyState title="Project not found" description="It may have been removed or the link is no longer valid." /></div>;
   }
-
-  const isOwner = authId === (project.owner?._id || project.owner);
-  const isMember = project.team?.some((m) => (m._id || m) === authId);
-  const hasApplied = project.requests?.some((r) => (r.user?._id || r.user) === authId);
-  const currentTeamSize = project.team?.length || 0;
-  const maxTeamSize = project.teamSize || 1;
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900">
-      <Navbar />
+    <div className="page-container">
+      <Link to="/projects" className="mb-5 inline-flex items-center gap-2 text-sm font-semibold text-muted hover:text-brand">
+        <ArrowLeft size={15} /> Back to projects
+      </Link>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-28 pb-16">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="min-w-0 space-y-5">
+          {image && (
+            <div className="panel overflow-hidden">
+              <img src={image} alt={`${project.title} cover`} className="h-52 w-full object-cover sm:h-72" />
+            </div>
+          )}
 
-        {/* Back button */}
-        <motion.button
-          onClick={() => navigate("/projects")}
-          className="flex items-center gap-2 text-slate-400 hover:text-white text-sm font-semibold mb-8 transition-colors group"
-          initial={{ opacity: 0, x: -10 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.3 }}
-          whileHover={{ x: -4 }}
-        >
-          <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
-          Back to Projects
-        </motion.button>
+          <article className="panel p-5 sm:p-6">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Badge tone={statusTone[project.status] || "neutral"}>{(project.status || "open").replace("-", " ")}</Badge>
+              <span className="text-xs text-muted">Published {formatDate(project.createdAt)}</span>
+            </div>
+            <h1 className="page-title">{project.title}</h1>
+            <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-inksoft">{project.description}</p>
 
-        {/* Banner */}
-        {project.image && (
-          <motion.div
-            className="w-full h-52 md:h-72 rounded-3xl overflow-hidden mb-8 border border-slate-700/50 shadow-2xl"
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4 }}
-          >
-            <img src={project.image} alt="Banner" className="w-full h-full object-cover" />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
-          </motion.div>
-        )}
+            {technologies.length > 0 && (
+              <div className="mt-5">
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">Built with</p>
+                <TagList tags={technologies} basePath="/projects" limit={10} />
+              </div>
+            )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            {(github || live) && (
+              <div className="mt-5 flex flex-wrap gap-2 border-t border-line pt-4">
+                {github && <a href={github} target="_blank" rel="noopener noreferrer" className="btn btn-secondary"><Github size={16} /> Repository</a>}
+                {live && <a href={live} target="_blank" rel="noopener noreferrer" className="btn btn-primary"><ExternalLink size={16} /> Live demo</a>}
+              </div>
+            )}
 
-          {/* LEFT: Main Content */}
-          <motion.div
-            className="lg:col-span-8 space-y-6"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.1 }}
-          >
-            <div className="bg-slate-800/50 border border-slate-700/50 p-7 md:p-10 rounded-3xl backdrop-blur-sm">
-              {/* Tags */}
-              <div className="flex flex-wrap gap-2 mb-5">
-                {project.tags?.map((t, i) => (
-                  <span
-                    key={i}
-                    className="text-[10px] font-black uppercase tracking-widest text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-3 py-1 rounded-lg"
-                  >
-                    #{t}
-                  </span>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+              <button type="button" onClick={toggleLike} disabled={liking} aria-pressed={liked} className={cx("post-action border border-line", liked && "post-action-active")}>
+                <Heart size={17} fill={liked ? "currentColor" : "none"} /> {formatCount(likes.length)} {likes.length === 1 ? "like" : "likes"}
+              </button>
+              <div className="flex items-center gap-2 text-xs text-muted">
+                <MessageCircle size={14} /> {formatCount(comments.length)} comments
+                <CalendarDays size={14} className="ml-2" /> {timeAgo(project.createdAt)}
+              </div>
+            </div>
+          </article>
+
+          {isOwner && pendingRequests.length > 0 && (
+            <SectionCard title="Pending applications" action={<Badge tone="warning">{pendingRequests.length} new</Badge>}>
+              <div className="grid gap-3 md:grid-cols-2">
+                {pendingRequests.map((request) => (
+                  <div key={request._id} className="rounded-xl border border-line bg-surface2 p-4">
+                    <div className="flex items-center gap-2.5">
+                      <Avatar src={request.user?.avatar} name={request.user?.name} size={36} square />
+                      <div className="min-w-0">
+                        {request.user?._id ? (
+                          <Link to={`/profile/${request.user._id}`} className="block truncate text-sm font-bold text-ink hover:text-brand">{request.user.name}</Link>
+                        ) : (
+                          <p className="text-sm font-bold text-ink">Developer</p>
+                        )}
+                        <p className="text-xs text-muted">{request.user?.headline || "Applicant"}</p>
+                      </div>
+                    </div>
+                    <p className="mt-3 line-clamp-4 text-sm leading-6 text-inksoft">“{request.message || "No message provided."}”</p>
+                    <div className="mt-4 flex gap-2">
+                      <Button variant="primary" size="sm" onClick={() => acceptRequest(request._id)} disabled={processing} className="flex-1"><Check size={14} /> Accept</Button>
+                      <Button variant="secondary" size="sm" onClick={() => rejectRequest(request._id)} disabled={processing} className="flex-1"><X size={14} /> Decline</Button>
+                    </div>
+                  </div>
                 ))}
               </div>
+            </SectionCard>
+          )}
 
-              <h1 className="text-3xl md:text-5xl font-black text-white mb-6 leading-tight">
-                {project.title}
-              </h1>
+          <section className="panel p-5">
+            <h2 className="section-heading">Project discussion</h2>
+            <form onSubmit={addComment} className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <Avatar src={authUser?.avatar} name={authUser?.name} size={34} className="hidden sm:inline-flex" />
+              <Input value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Ask a question or leave feedback…" maxLength={1200} aria-label="Project comment" />
+              <Button type="submit" variant="primary" loading={commenting} disabled={!comment.trim() || commenting} className="px-3">
+                {!commenting && <Send size={15} />}<span className="sr-only">Post comment</span>
+              </Button>
+            </form>
 
-              <div>
-                <h3 className="flex items-center gap-2 text-slate-400 font-bold mb-3 uppercase text-xs tracking-widest">
-                  <Info size={16} className="text-indigo-400" /> About Project
-                </h3>
-                <p className="text-slate-300 leading-relaxed text-lg whitespace-pre-wrap">
-                  {project.description}
-                </p>
-              </div>
-
-              {/* Applications (Owner only) */}
-              {isOwner && project.requests?.filter((r) => r.status === "pending").length > 0 && (
-                <motion.div
-                  className="mt-10 pt-10 border-t border-slate-700/40"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: 0.4 }}
-                >
-                  <h3 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
-                    <MessageSquare size={20} className="text-indigo-400" /> New Applications
-                    <span className="ml-2 px-2.5 py-0.5 bg-rose-500/20 text-rose-300 text-xs font-black rounded-full border border-rose-500/20">
-                      {project.requests.filter((r) => r.status === "pending").length}
-                    </span>
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {project.requests
-                      .filter((r) => r.status === "pending")
-                      .map((r) => (
-                        <motion.div
-                          key={r._id}
-                          className="p-5 bg-slate-700/30 border border-slate-600/40 rounded-2xl"
-                          whileHover={{ borderColor: "rgba(99,102,241,0.4)" }}
-                        >
-                          <div className="flex items-center gap-3 mb-3">
-                            <img
-                              src={r.user?.avatar || "https://cdn-icons-png.flaticon.com/512/149/149071.png"}
-                              className="w-9 h-9 rounded-xl object-cover border border-slate-600/50"
-                              alt=""
-                            />
-                            <p className="font-bold text-white text-sm">{r.user?.name}</p>
-                          </div>
-                          <p className="text-sm text-slate-400 italic mb-4 line-clamp-2">
-                            "{r.message}"
-                          </p>
-                          <div className="flex gap-2">
-                            <motion.button
-                              disabled={processing}
-                              onClick={() => acceptRequest(r._id)}
-                              whileTap={{ scale: 0.95 }}
-                              className="flex-1 py-2.5 bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 text-xs font-bold rounded-xl hover:bg-emerald-500 hover:text-white hover:border-emerald-500 transition-all"
-                            >
-                              Accept
-                            </motion.button>
-                            <motion.button
-                              disabled={processing}
-                              onClick={() => rejectRequest(r._id)}
-                              whileTap={{ scale: 0.95 }}
-                              className="flex-1 py-2.5 bg-slate-600/30 border border-slate-600/40 text-slate-400 text-xs font-bold rounded-xl hover:bg-slate-600 hover:text-white transition-all"
-                            >
-                              Reject
-                            </motion.button>
-                          </div>
-                        </motion.div>
-                      ))}
-                  </div>
-                </motion.div>
-              )}
-            </div>
-          </motion.div>
-
-          {/* RIGHT: Sidebar Console */}
-          <motion.div
-            className="lg:col-span-4 space-y-5"
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.5, delay: 0.2 }}
-          >
-            <div className="bg-slate-800/50 border border-slate-700/50 p-6 rounded-3xl backdrop-blur-sm sticky top-24">
-              <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-5">
-                Project Console
-              </p>
-
-              {/* Progress */}
-              <div className="mb-6">
-                <div className="flex justify-between text-xs text-slate-400 mb-1.5">
-                  <span>Team Capacity</span>
-                  <span className="font-bold text-white">{currentTeamSize}/{maxTeamSize}</span>
-                </div>
-                <div className="w-full bg-slate-700/50 h-1.5 rounded-full overflow-hidden">
-                  <motion.div
-                    className={`h-full rounded-full ${currentTeamSize >= maxTeamSize ? "bg-rose-500" : "bg-indigo-500"}`}
-                    initial={{ width: 0 }}
-                    animate={{ width: `${Math.min((currentTeamSize / maxTeamSize) * 100, 100)}%` }}
-                    transition={{ duration: 0.8, ease: "easeOut", delay: 0.4 }}
-                  />
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="space-y-3">
-                {isOwner ? (
-                  <>
-                    <motion.button
-                      onClick={() => navigate(`/projects/${project._id}/edit`)}
-                      whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-                      className="w-full py-3.5 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 transition-all"
-                    >
-                      <Edit3 size={17} /> Edit Details
-                    </motion.button>
-                    <motion.button
-                      onClick={deleteProject}
-                      whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-                      className="w-full py-3.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-rose-500 hover:text-white hover:border-rose-500 transition-all"
-                    >
-                      <Trash2 size={17} /> Remove Project
-                    </motion.button>
-                  </>
-                ) : (
-                  <>
-                    {isMember ? (
-                      <div className="py-3.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl font-bold text-center flex items-center justify-center gap-2">
-                        <CheckCircle2 size={17} /> Team Member
-                      </div>
-                    ) : hasApplied ? (
-                      <div className="py-3.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-xl font-bold text-center">
-                        ⏳ Applied (Pending)
-                      </div>
-                    ) : (
-                      <motion.button
-                        onClick={() => setOpenApply(true)}
-                        whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-                        className="w-full py-3.5 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20"
-                      >
-                        <Plus size={17} /> Join this Project
-                      </motion.button>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* Stats */}
-              <div className="grid grid-cols-2 gap-3 mt-6">
-                <div className="p-4 bg-slate-700/30 border border-slate-600/30 rounded-2xl text-center">
-                  <p className="text-2xl font-black text-white">{currentTeamSize}</p>
-                  <p className="text-[10px] uppercase font-bold text-slate-500">Members</p>
-                </div>
-                <div className="p-4 bg-slate-700/30 border border-slate-600/30 rounded-2xl text-center">
-                  <p className="text-2xl font-black text-white">{project.requests?.length || 0}</p>
-                  <p className="text-[10px] uppercase font-bold text-slate-500">Applications</p>
-                </div>
-              </div>
-
-              {/* Team list */}
-              {project.team?.length > 0 && (
-                <div className="mt-6 pt-6 border-t border-slate-700/40">
-                  <h3 className="font-bold text-slate-400 mb-4 flex items-center gap-2 text-xs uppercase tracking-widest">
-                    <Shield size={14} /> Core Team
-                  </h3>
-                  <div className="space-y-3">
-                    {project.team.map((m) => (
-                      <div key={m._id} className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-500/20 overflow-hidden flex items-center justify-center text-xs font-bold text-indigo-400">
-                            {m.avatar ? (
-                              <img src={m.avatar} className="w-full h-full object-cover" alt="" />
-                            ) : (
-                              m.name?.charAt(0)
-                            )}
-                          </div>
-                          <span className="text-sm font-bold text-slate-300">{m.name}</span>
+            <div className="mt-4 divide-y divide-line border-t border-line">
+              {comments.length ? comments.slice().reverse().map((item) => {
+                const author = item.user || {};
+                const canDelete = getId(author) === String(authUser?._id) || isOwner;
+                return (
+                  <div key={item._id} className="flex gap-3 py-4">
+                    {author._id ? <Link to={`/profile/${author._id}`}><Avatar src={author.avatar} name={author.name} size={34} /></Link> : <Avatar name="Developer" size={34} />}
+                    <div className="min-w-0 flex-1">
+                      <div className="rounded-xl border border-line bg-surface2 px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-xs font-bold text-ink">{author.name || "Developer"}</span>
+                          <span className="text-[10px] text-faint">{timeAgo(item.createdAt)}</span>
                         </div>
-                        {m._id === (project.owner?._id || project.owner) && (
-                          <span className="text-[10px] font-bold text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-2 py-0.5 rounded-lg">
-                            OWNER
-                          </span>
-                        )}
+                        <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-inksoft">{item.text}</p>
                       </div>
-                    ))}
+                    </div>
+                    {canDelete && <IconButton label="Delete comment" onClick={() => deleteComment(item._id)} className="h-8 w-8 hover:text-danger"><Trash2 size={14} /></IconButton>}
                   </div>
-                </div>
+                );
+              }) : (
+                <p className="py-6 text-center text-sm text-muted">No comments yet. Start the discussion.</p>
               )}
             </div>
-          </motion.div>
+          </section>
         </div>
+
+        <aside className="space-y-4">
+          <section className="panel p-4">
+            <p className="eyebrow">Project console</p>
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="text-muted">Team capacity</span>
+                <span className="font-bold text-ink">{team.length} / {maxTeamSize}</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-surface3">
+                <div className={cx("h-full rounded-full", capacity >= 100 ? "bg-danger" : "bg-brand")} style={{ width: `${capacity}%` }} />
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-2">
+              {isOwner ? (
+                <>
+                  <ButtonLink to={`/projects/${id}/edit`} variant="primary" className="btn-block"><Pencil size={15} /> Edit project</ButtonLink>
+                  <Button variant="danger" className="btn-block" onClick={deleteProject}><Trash2 size={15} /> Delete project</Button>
+                </>
+              ) : isMember ? (
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-success bg-successsoft py-3 text-sm font-bold text-success">
+                  <CheckCircle2 size={16} /> Team member
+                </div>
+              ) : hasApplied ? (
+                <div className="rounded-xl border border-line bg-warningsoft py-3 text-center text-sm font-bold text-warning">Application pending</div>
+              ) : (
+                <Button variant="primary" className="btn-block" onClick={() => setApplyOpen(true)}><UserPlus size={15} /> Apply to join</Button>
+              )}
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-line bg-surface2 p-3 text-center">
+                <p className="text-lg font-bold text-ink">{formatCount(team.length)}</p>
+                <p className="text-[0.7rem] text-muted">Members</p>
+              </div>
+              <div className="rounded-xl border border-line bg-surface2 p-3 text-center">
+                <p className="text-lg font-bold text-ink">{formatCount(likes.length)}</p>
+                <p className="text-[0.7rem] text-muted">Likes</p>
+              </div>
+            </div>
+          </section>
+
+          <SectionCard title="Project owner">
+            {ownerId ? (
+              <Link to={`/profile/${ownerId}`} className="flex items-center gap-3">
+                <Avatar src={owner.avatar} name={owner.name} size={42} square />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-bold text-ink">{owner.name}</span>
+                  <span className="block truncate text-xs text-muted">{owner.headline || "Developer"}</span>
+                </span>
+              </Link>
+            ) : (
+              <p className="text-sm text-muted">Owner information unavailable.</p>
+            )}
+          </SectionCard>
+
+          <SectionCard title="Team">
+            {team.length ? (
+              <div className="space-y-3">
+                {team.map((member) => {
+                  const memberId = getId(member);
+                  const isProjectOwner = memberId === ownerId;
+                  return (
+                    <div key={memberId} className="rail-row">
+                      {memberId ? <Link to={`/profile/${memberId}`}><Avatar src={member.avatar} name={member.name} size={32} /></Link> : <Avatar size={32} />}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-ink">{member.name || "Developer"}</p>
+                        {isProjectOwner && <p className="text-[0.68rem] font-bold uppercase tracking-wider text-brand">Owner</p>}
+                      </div>
+                      {isOwner && !isProjectOwner && (
+                        <IconButton label="Remove team member" onClick={() => removeMember(memberId)} className="h-8 w-8 hover:text-danger"><UserMinus size={14} /></IconButton>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : <p className="text-sm text-muted">No team members yet.</p>}
+          </SectionCard>
+
+          {project.rolesRequired?.length > 0 && (
+            <SectionCard title="Looking for">
+              <div className="space-y-2">
+                {project.rolesRequired.map((role) => (
+                  <div key={role} className="flex items-center gap-2 rounded-lg border border-line bg-surface2 px-3 py-2 text-sm text-inksoft">
+                    <Users size={14} className="text-brand" /> {role}
+                  </div>
+                ))}
+              </div>
+            </SectionCard>
+          )}
+
+          <SectionCard title="At a glance">
+            <dl className="space-y-2 text-sm">
+              <div className="flex justify-between gap-3"><dt className="text-muted">Status</dt><dd className="font-semibold capitalize text-ink">{(project.status || "open").replace("-", " ")}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-muted">Created</dt><dd className="font-semibold text-ink">{formatDate(project.createdAt)}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-muted">Discussion</dt><dd className="font-semibold text-ink">{comments.length} comments</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-muted">Applications</dt><dd className="font-semibold text-ink">{isOwner ? requests.length : "Private"}</dd></div>
+            </dl>
+            <div className="mt-4 rounded-lg border border-line bg-surface2 p-3 text-xs leading-5 text-muted">
+              {truncate(project.description, 110)}
+            </div>
+          </SectionCard>
+        </aside>
       </div>
 
-      {openApply && (
+      {applyOpen && (
         <ApplyModal
-          projectId={project._id}
-          close={() => setOpenApply(false)}
-          refresh={fetchProject}
+          projectId={id}
+          close={() => setApplyOpen(false)}
+          onApplied={(updated) => {
+            applyProject(updated);
+            refresh();
+          }}
         />
       )}
     </div>

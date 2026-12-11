@@ -1,307 +1,413 @@
 import Project from "../model/Project.js";
-import Notification from "../model/Notification.js";
+import asyncHandler from "../utils/asyncHandler.js";
+import createNotification from "../utils/createNotification.js";
+import uploadBufferToCloudinary from "../utils/uploadToCloudinary.js";
+import { notifyMentions } from "../utils/mentions.js";
+import { publicUserFields } from "../utils/postPopulation.js";
+import { presentProject } from "../utils/projectPresenter.js";
+import {
+  clamp,
+  cleanText,
+  escapeRegex,
+  isValidId,
+  normalizeList,
+  validatedHttpUrl,
+} from "../utils/validation.js";
 
-/* ===========================================================
-   1) CREATE PROJECT 
-   Supports: title, description, tags, banner (Cloudinary)
-=========================================================== */
-export const createProject = async (req, res) => {
-  try {
-    const { title, description, tags, postId, teamSize, image } = req.body;
+const projectPopulation = [
+  { path: "owner", select: publicUserFields },
+  { path: "team", select: publicUserFields },
+  { path: "requests.user", select: publicUserFields },
+  { path: "comments.user", select: publicUserFields },
+  { path: "likes", select: publicUserFields },
+];
 
-    const project = await Project.create({
-      owner: req.user.id,
-      title,
-      description,
-      tags: Array.isArray(tags) ? tags : tags.split(",").map(t => t.trim()),
-      image: image || null,
-      teamSize: Number(teamSize),   // now teamSize exists
-      postId,
-      team: [req.user.id]
+const populateProject = (document) => Project.populate(document, projectPopulation);
+
+const parseProjectFields = (body = {}) => {
+  const tags = body.tags !== undefined ? normalizeList(body.tags, 10, 30) : undefined;
+  const techStack = body.techStack !== undefined
+    ? normalizeList(body.techStack, 12, 30)
+    : tags;
+  const rolesRequired = body.rolesRequired !== undefined
+    ? normalizeList(body.rolesRequired, 10, 40)
+    : body.lookingFor !== undefined
+      ? normalizeList(body.lookingFor, 10, 40)
+      : undefined;
+
+  return {
+    title: body.title !== undefined ? cleanText(body.title, 140) : undefined,
+    description: body.description !== undefined ? cleanText(body.description, 5000) : undefined,
+    tags,
+    techStack,
+    rolesRequired,
+    githubUrl: body.githubUrl !== undefined ? validatedHttpUrl(body.githubUrl, "GitHub URL") : undefined,
+    liveUrl: body.liveUrl !== undefined ? validatedHttpUrl(body.liveUrl, "Live demo URL") : undefined,
+    image: body.image !== undefined ? validatedHttpUrl(body.image, "Cover image URL") : undefined,
+    teamSize: body.teamSize !== undefined ? clamp(body.teamSize, 1, 100, 1) : undefined,
+    status: ["open", "in-progress", "completed"].includes(body.status) ? body.status : undefined,
+  };
+};
+
+const assignProjectFields = (project, fields) => {
+  Object.entries(fields).forEach(([key, value]) => {
+    if (value !== undefined) project[key] = value;
+  });
+};
+
+const buildProjectFilter = (query = {}) => {
+  const and = [];
+
+  if (query.q) {
+    const regex = new RegExp(escapeRegex(cleanText(query.q, 100)), "i");
+    and.push({ $or: [{ title: regex }, { description: regex }, { tags: regex }, { techStack: regex }] });
+  }
+
+  if (query.tag) {
+    const tagRegex = new RegExp(`^${escapeRegex(cleanText(query.tag, 40))}$`, "i");
+    and.push({ $or: [{ tags: tagRegex }, { techStack: tagRegex }] });
+  }
+
+  if (["open", "in-progress", "completed"].includes(query.status)) {
+    and.push({ status: query.status });
+  }
+
+  if (query.owner && isValidId(query.owner)) {
+    and.push({ owner: query.owner });
+  }
+
+  if (query.lookingFor === "true") {
+    and.push({
+      $expr: {
+        $or: [
+          { $gt: [{ $size: { $ifNull: ["$rolesRequired", []] } }, 0] },
+          { $gt: ["$teamSize", { $size: { $ifNull: ["$team", []] } }] },
+        ],
+      },
     });
-
-    return res.json({ message: "Project created", project });
-
-  } catch (err) {
-    console.error("Error creating project:", err);
-    return res.status(500).json({ message: "Server error" });
   }
+
+  return and.length ? { $and: and } : {};
 };
 
+export const createProject = asyncHandler(async (req, res) => {
+  const fields = parseProjectFields(req.body);
+  const title = fields.title || "";
+  const description = fields.description || "";
 
+  if (title.length < 3) return res.status(400).json({ message: "Project title is too short" });
+  if (description.length < 10) return res.status(400).json({ message: "Add a more detailed description" });
 
-/* ===========================================================
-   2) GET ALL PROJECTS
-=========================================================== */
-export const getAllProjects = async (req, res) => {
-  try {
-    const projects = await Project.find()
-      .populate("owner", "name avatar")
-      .populate("team", "name avatar skills")
-      .sort({ createdAt: -1 });
-
-    res.json(projects);
-
-  } catch (err) {
-    console.error("Error getting projects:", err);
-    res.status(500).json({ message: "Server error" });
+  if (req.file?.buffer) {
+    fields.image = await uploadBufferToCloudinary(req.file.buffer, "devhub/projects");
   }
-};
 
+  const project = await Project.create({
+    owner: req.user.id,
+    title,
+    description,
+    tags: fields.tags || [],
+    techStack: fields.techStack || fields.tags || [],
+    rolesRequired: fields.rolesRequired || [],
+    githubUrl: fields.githubUrl || "",
+    liveUrl: fields.liveUrl || "",
+    image: fields.image || "",
+    teamSize: fields.teamSize || 1,
+    status: fields.status || "open",
+    team: [req.user.id],
+  });
 
-/* ===========================================================
-   3) GET PROJECT DETAILS BY ID
-=========================================================== */
+  await populateProject(project);
+  return res.status(201).json({
+    message: "Project created",
+    project: presentProject(project, req.user.id),
+  });
+});
 
-export const getProjectById = async (req, res) => {
-  try {
-    const project = await Project.findById(req.params.id)
-      .populate("owner", "name avatar")
-      .populate("team", "name avatar skills")
-      .populate("requests.user", "name avatar skills"); // ⭐ FIX
+export const getAllProjects = asyncHandler(async (req, res) => {
+  const filter = buildProjectFilter(req.query);
+  const popular = req.query.sort === "popular";
+  const page = req.query.page ? clamp(req.query.page, 1, 10000, 1) : 1;
+  const limit = clamp(req.query.limit, 1, 50, 12);
+  const skip = req.query.page ? (page - 1) * limit : 0;
+  const effectiveLimit = req.query.page ? limit : 100;
 
-    if (!project) {
-      return res.status(404).json({ message: "Project not found" });
-    }
+  let projects;
+  let total;
 
-    res.json(project);
-
-  } catch (err) {
-    console.error("Error getting project:", err);
-    res.status(500).json({ message: "Server error" });
+  if (popular) {
+    const pipeline = [
+      { $match: filter },
+      {
+        $addFields: {
+          likeCount: { $size: { $ifNull: ["$likes", []] } },
+          commentCount: { $size: { $ifNull: ["$comments", []] } },
+        },
+      },
+      { $sort: { likeCount: -1, commentCount: -1, createdAt: -1 } },
+      { $skip: skip },
+      { $limit: effectiveLimit },
+      { $project: { likeCount: 0, commentCount: 0 } },
+    ];
+    [projects, total] = await Promise.all([
+      Project.aggregate(pipeline),
+      Project.countDocuments(filter),
+    ]);
+    await Project.populate(projects, projectPopulation);
+  } else {
+    [projects, total] = await Promise.all([
+      Project.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(effectiveLimit)
+        .populate(projectPopulation)
+        .lean(),
+      Project.countDocuments(filter),
+    ]);
   }
-};
 
+  const presented = projects.map((project) => presentProject(project, req.user.id));
+  res.set("Cache-Control", "private, max-age=15");
 
-/* ===========================================================
-   4) UPDATE PROJECT (with optional new banner)
-=========================================================== */
-export const updateProject = async (req, res) => {
-  try {
-    const { title, description, tags, image } = req.body;
+  if (!req.query.page) return res.json(presented);
 
-    const project = await Project.findById(req.params.id);
-    if (!project) return res.status(404).json({ message: "Project not found" });
+  return res.json({
+    items: presented,
+    page,
+    limit,
+    total,
+    hasMore: skip + presented.length < total,
+  });
+});
 
-    if (project.owner.toString() !== req.user.id)
-      return res.status(403).json({ message: "Not allowed" });
+export const getProjectById = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid project ID" });
+  const project = await Project.findById(req.params.id)
+    .populate(projectPopulation)
+    .lean();
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  return res.json(presentProject(project, req.user.id));
+});
 
-    project.title = title || project.title;
-    project.description = description || project.description;
-    project.tags = tags ? (Array.isArray(tags) ? tags : tags.split(",").map(t => t.trim())) : project.tags;
-    if (image) project.image = image;
-
-    await project.save();
-
-    return res.json({ message: "Project updated", project });
-
-  } catch (err) {
-    console.error("Error updating project:", err);
-    res.status(500).json({ message: "Server error" });
+export const updateProject = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid project ID" });
+  const project = await Project.findById(req.params.id);
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  if (String(project.owner) !== String(req.user.id)) {
+    return res.status(403).json({ message: "Only the project owner can edit it" });
   }
-};
 
-
-/* ===========================================================
-   5) DELETE PROJECT
-=========================================================== */
-export const deleteProject = async (req, res) => {
-  try {
-    const project = await Project.findById(req.params.id);
-    if (!project) return res.status(404).json({ message: "Project not found" });
-
-    if (project.owner.toString() !== req.user.id)
-      return res.status(403).json({ message: "Not allowed" });
-
-    await project.deleteOne();
-
-    res.json({ message: "Project deleted" });
-
-  } catch (err) {
-    console.error("Error deleting project:", err);
-    res.status(500).json({ message: "Server error" });
+  const fields = parseProjectFields(req.body);
+  if (req.file?.buffer) {
+    fields.image = await uploadBufferToCloudinary(req.file.buffer, "devhub/projects");
   }
-};
+  assignProjectFields(project, fields);
+  if (fields.teamSize !== undefined && fields.teamSize < project.team.length) {
+    return res.status(400).json({ message: "Team size cannot be smaller than the current team" });
+  }
 
+  await project.save();
+  await populateProject(project);
+  return res.json({ message: "Project updated", project: presentProject(project, req.user.id) });
+});
 
-/* ===========================================================
-   6) APPLY TO A PROJECT  (FIXED - returns updated populated project)
-=========================================================== */
-export const applyToProject = async (req, res) => {
-  try {
-    const projectId = req.params.id;
-    const userId = req.user.id;
-    const { message } = req.body;
+export const deleteProject = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid project ID" });
+  const project = await Project.findById(req.params.id).select("owner").lean();
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  if (String(project.owner) !== String(req.user.id)) {
+    return res.status(403).json({ message: "Only the project owner can delete it" });
+  }
+  await Project.deleteOne({ _id: project._id });
+  return res.json({ message: "Project deleted" });
+});
 
-    const project = await Project.findById(projectId);
-    if (!project) return res.status(404).json({ message: "Project not found" });
+export const applyToProject = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid project ID" });
+  const userId = String(req.user.id);
+  const message = cleanText(req.body?.message, 500);
+  const project = await Project.findById(req.params.id);
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  if (String(project.owner) === userId) {
+    return res.status(400).json({ message: "You cannot apply to your own project" });
+  }
+  if (project.team.some((id) => String(id) === userId)) {
+    return res.status(400).json({ message: "You are already on this team" });
+  }
+  if (project.requests.some((request) => String(request.user) === userId && request.status === "pending")) {
+    return res.status(400).json({ message: "You already applied" });
+  }
+  if (project.team.length >= project.teamSize) {
+    return res.status(400).json({ message: "This project team is full" });
+  }
 
-    if (project.owner.toString() === userId)
-      return res.status(400).json({ message: "You cannot apply to your own project" });
+  project.requests.push({ user: req.user.id, message, status: "pending" });
+  await project.save();
 
-    if (project.team.includes(userId))
-      return res.status(400).json({ message: "Already a team member" });
+  await createNotification({
+    user: project.owner,
+    sender: userId,
+    type: "collab_request",
+    projectId: project._id,
+  });
 
-    const already = project.requests.find(r => r.user.toString() === userId);
-    if (already)
-      return res.status(400).json({ message: "You already applied" });
+  await populateProject(project);
+  return res.status(201).json({
+    message: "Application sent",
+    project: presentProject(project, userId),
+  });
+});
 
-    if (project.team.length >= project.teamSize) {
-  return res.status(400).json({ message: "Project team is full" });
-}
+export const acceptRequest = asyncHandler(async (req, res) => {
+  const { projectId, requestId } = req.params;
+  if (!isValidId(projectId) || !isValidId(requestId)) {
+    return res.status(400).json({ message: "Invalid identifier" });
+  }
+  const project = await Project.findById(projectId);
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  if (String(project.owner) !== String(req.user.id)) {
+    return res.status(403).json({ message: "Not allowed" });
+  }
 
-    // Push new request
-    project.requests.push({
-      user: userId,
-      message,
-      status: "pending"
-    });
+  const request = project.requests.id(requestId);
+  if (!request) return res.status(404).json({ message: "Request not found" });
+  if (request.status === "accepted") return res.status(400).json({ message: "Request already accepted" });
+  if (project.team.length >= project.teamSize) {
+    return res.status(400).json({ message: "This project team is full" });
+  }
 
-    await project.save();
+  request.status = "accepted";
+  if (!project.team.some((id) => String(id) === String(request.user))) {
+    project.team.push(request.user);
+  }
+  await project.save();
 
-    // Send notification to owner
-    await Notification.create({
+  await createNotification({
+    user: request.user,
+    sender: req.user.id,
+    type: "collab_accepted",
+    projectId: project._id,
+  });
+
+  await populateProject(project);
+  return res.json({ message: "Request accepted", project: presentProject(project, req.user.id) });
+});
+
+export const rejectRequest = asyncHandler(async (req, res) => {
+  const { projectId, requestId } = req.params;
+  const project = await Project.findById(projectId);
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  if (String(project.owner) !== String(req.user.id)) {
+    return res.status(403).json({ message: "Not allowed" });
+  }
+
+  const request = project.requests.id(requestId);
+  if (!request) return res.status(404).json({ message: "Request not found" });
+  request.status = "rejected";
+  await project.save();
+
+  await populateProject(project);
+  return res.json({ message: "Request rejected", project: presentProject(project, req.user.id) });
+});
+
+export const removeMember = asyncHandler(async (req, res) => {
+  const { projectId, userId } = req.params;
+  const project = await Project.findById(projectId);
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  if (String(project.owner) !== String(req.user.id)) {
+    return res.status(403).json({ message: "Not allowed" });
+  }
+  if (String(project.owner) === String(userId)) {
+    return res.status(400).json({ message: "The owner cannot be removed" });
+  }
+
+  project.team = project.team.filter((id) => String(id) !== String(userId));
+  await project.save();
+
+  await createNotification({
+    user: userId,
+    sender: req.user.id,
+    type: "removed_from_project",
+    projectId: project._id,
+  });
+
+  await populateProject(project);
+  return res.json({ message: "Member removed", project: presentProject(project, req.user.id) });
+});
+
+export const toggleProjectLike = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid project ID" });
+  const userId = String(req.user.id);
+  const project = await Project.findById(req.params.id).select("owner likes").lean();
+  if (!project) return res.status(404).json({ message: "Project not found" });
+
+  const alreadyLiked = (project.likes || []).some((id) => String(id) === userId);
+  const operation = alreadyLiked
+    ? { $pull: { likes: userId } }
+    : { $addToSet: { likes: userId } };
+  const updated = await Project.findByIdAndUpdate(req.params.id, operation, { new: true })
+    .populate("likes", publicUserFields)
+    .lean();
+
+  if (!alreadyLiked) {
+    await createNotification({
       user: project.owner,
       sender: userId,
-      type: "collab_request",
-      projectId
+      type: "project_like",
+      projectId: project._id,
     });
-
-    // ⭐ RETURN POPULATED PROJECT (important)
-    const updated = await Project.findById(projectId)
-      .populate("owner", "name avatar")
-      .populate("team", "name avatar skills")
-      .populate("requests.user", "name avatar skills");
-
-    return res.json({
-      message: "Applied successfully",
-      project: updated
-    });
-
-  } catch (err) {
-    console.error("Apply error:", err);
-    res.status(500).json({ message: "Server error" });
   }
-};
 
+  return res.json({
+    liked: !alreadyLiked,
+    likeCount: updated?.likes?.length || 0,
+    likes: updated?.likes || [],
+  });
+});
 
+export const addProjectComment = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid project ID" });
+  const text = cleanText(req.body?.text, 1200);
+  if (!text) return res.status(400).json({ message: "Comment text is required" });
 
-/* ===========================================================
-   7) ACCEPT REQUEST
-=========================================================== */
-export const acceptRequest = async (req, res) => {
-  try {
-    const { projectId, requestId } = req.params;
+  const project = await Project.findById(req.params.id);
+  if (!project) return res.status(404).json({ message: "Project not found" });
 
-    const project = await Project.findById(projectId);
-    if (!project) return res.status(404).json({ message: "Project not found" });
+  project.comments.push({ user: req.user.id, text });
+  await project.save();
+  await populateProject(project);
 
-    if (project.owner.toString() !== req.user.id)
-      return res.status(403).json({ message: "Not allowed" });
+  await createNotification({
+    user: project.owner,
+    sender: req.user.id,
+    type: "project_comment",
+    projectId: project._id,
+  });
+  await notifyMentions({
+    text,
+    sender: req.user.id,
+    projectId: project._id,
+  });
 
-    const request = project.requests.id(requestId);
-    if (!request) return res.status(404).json({ message: "Request not found" });
+  return res.status(201).json({
+    message: "Comment added",
+    project: presentProject(project, req.user.id),
+  });
+});
 
-    request.status = "accepted";
+export const deleteProjectComment = asyncHandler(async (req, res) => {
+  const { id, commentId } = req.params;
+  const project = await Project.findById(id);
+  if (!project) return res.status(404).json({ message: "Project not found" });
+  const comment = project.comments.id(commentId);
+  if (!comment) return res.status(404).json({ message: "Comment not found" });
 
-    if (!project.team.includes(request.user)) {
-      project.team.push(request.user);
-    }
-
-    await project.save();
-
-    // Notify the applicant
-    await Notification.create({
-      user: request.user,
-      sender: req.user.id,
-      type: "collab_accepted",
-      projectId
-    });
-
-    const updated = await Project.findById(projectId)
-      .populate("owner", "name avatar")
-      .populate("team", "name avatar skills")
-      .populate("requests.user", "name avatar skills");
-
-    res.json({ message: "Request accepted", project: updated });
-
-  } catch (err) {
-    console.error("Accept error:", err);
-    res.status(500).json({ message: "Server error" });
+  if (String(comment.user) !== String(req.user.id) && String(project.owner) !== String(req.user.id)) {
+    return res.status(403).json({ message: "Not allowed" });
   }
-};
 
-
-/* ===========================================================
-   8) REJECT REQUEST
-=========================================================== */
-export const rejectRequest = async (req, res) => {
-  try {
-    const { projectId, requestId } = req.params;
-
-    const project = await Project.findById(projectId);
-    if (!project) return res.status(404).json({ message: "Project not found" });
-
-    if (project.owner.toString() !== req.user.id)
-      return res.status(403).json({ message: "Not allowed" });
-
-    const request = project.requests.id(requestId);
-    if (!request) return res.status(404).json({ message: "Request not found" });
-
-    request.status = "rejected";
-    await project.save();
-
-    const updated = await Project.findById(projectId)
-      .populate("owner", "name avatar")
-      .populate("team", "name avatar skills")
-      .populate("requests.user", "name avatar skills");
-
-    res.json({ message: "Request rejected", project: updated });
-
-  } catch (err) {
-    console.error("Reject error:", err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
-
-
-// REMOVE MEMBER FROM PROJECT
-export const removeMember = async (req, res) => {
-  try {
-    const { projectId, userId } = req.params;
-
-    const project = await Project.findById(projectId);
-    if (!project) return res.status(404).json({ message: "Project not found" });
-
-    // Only owner can remove members
-    if (project.owner.toString() !== req.user.id)
-      return res.status(403).json({ message: "Not allowed" });
-
-    // Owner cannot remove himself
-    if (project.owner.toString() === userId)
-      return res.status(400).json({ message: "Owner cannot remove himself" });
-
-    // Remove user
-    project.team = project.team.filter(id => id.toString() !== userId);
-    await project.save();
-
-    // Notify removed user
-    await Notification.create({
-      user: userId,
-      sender: req.user.id,
-      type: "removed_from_project",
-      projectId
-    });
-
-    const updated = await Project.findById(projectId)
-      .populate("owner", "name avatar")
-      .populate("team", "name avatar skills")
-      .populate("requests.user", "name avatar skills");
-
-    res.json({ message: "Member removed", project: updated });
-
-  } catch (err) {
-    console.error("Remove member error:", err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+  comment.deleteOne();
+  await project.save();
+  await populateProject(project);
+  return res.json({ message: "Comment deleted", project: presentProject(project, req.user.id) });
+});

@@ -1,403 +1,422 @@
-import { useEffect, useState, useCallback } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useSelector } from "react-redux";
-import { motion, AnimatePresence } from "motion/react";
-import API from "../api/axios";
 import { toast } from "sonner";
-import Navbar from "../components/layout/Navbar";
-
-// Icons
 import {
-  AiOutlineSetting, AiOutlineClose, AiOutlineThunderbolt
-} from "react-icons/ai";
-import { FiGithub, FiTwitter, FiLinkedin, FiGlobe } from "react-icons/fi";
-
-// Sub-components
+  Activity,
+  BriefcaseBusiness,
+  CalendarDays,
+  FileText,
+  FolderGit2,
+  Github,
+  Globe2,
+  Linkedin,
+  MapPin,
+  Pencil,
+  Plus,
+  Users,
+} from "lucide-react";
+import { posts as postsService, projects as projectsService, users as usersService } from "../api/services";
+import { invalidateQueries } from "../api/queryCache";
+import { useCachedQuery } from "../hooks/useCachedQuery";
+import { cx } from "../utils/cx";
+import { formatCount, formatDate, getUsername, pluralize, safeExternalUrl } from "../utils/format";
+import { getErrorMessage } from "../utils/apiError";
+import Avatar from "../components/ui/Avatar";
+import { Button, ButtonLink, IconButton } from "../components/ui/Button";
+import { Badge } from "../components/ui/Badge";
+import Modal from "../components/ui/Modal";
+import PageHeader from "../components/ui/PageHeader";
+import SectionCard from "../components/ui/SectionCard";
+import Tabs from "../components/ui/Tabs";
+import { EmptyState, ErrorState, LoadingState } from "../components/ui/States";
+import PostModal from "../components/modals/PostModal";
 import EditProfileModal from "../components/modals/EditProfileModal";
 import PostGridItem from "../components/cards/PostGridItem";
-import PostModal from "../components/modals/PostModal";
+import ProjectCard from "../components/cards/ProjectCard";
+import FollowButton from "../components/layout/FollowButton";
+
+const tabs = [
+  { id: "posts", label: "Posts", icon: FileText },
+  { id: "projects", label: "Projects", icon: FolderGit2 },
+  { id: "activity", label: "Activity", icon: Activity },
+  { id: "about", label: "About", icon: BriefcaseBusiness },
+];
+
+const externalLinks = [
+  { key: "website", label: "Website", icon: Globe2 },
+  { key: "github", label: "GitHub", icon: Github },
+  { key: "linkedin", label: "LinkedIn", icon: Linkedin },
+];
+
+function StatButton({ label, value, onClick }) {
+  return (
+    <button type="button" onClick={onClick} disabled={!onClick} className="group min-w-[76px] text-left disabled:cursor-default">
+      <span className="block text-lg font-bold text-ink group-enabled:group-hover:text-brand">{formatCount(value)}</span>
+      <span className="text-[0.7rem] font-semibold uppercase tracking-wider text-muted">{label}</span>
+    </button>
+  );
+}
+
+function PeopleList({ people = [], close }) {
+  if (!people.length) return <EmptyState title="Nobody here yet" description="Connections will appear as this developer follows others." className="min-h-[160px] border-0 bg-transparent" />;
+  return (
+    <div className="divide-y divide-line">
+      {people.map((person) => (
+        <Link key={person._id} to={`/profile/${person._id}`} onClick={close} className="flex items-center gap-3 rounded-xl px-3 py-3 hover:bg-surface2">
+          <Avatar src={person.avatar} name={person.name} size={38} />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold text-ink">{person.name}</p>
+            <p className="truncate text-xs text-muted">{person.headline || getUsername(person)}</p>
+          </div>
+          <FollowButton targetId={person._id} />
+        </Link>
+      ))}
+    </div>
+  );
+}
 
 export default function Profile() {
   const { id } = useParams();
-  const authUser = useSelector((s) => s.user.user);
-
-  const [user, setUser] = useState(null);
-  const [posts, setPosts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState("posts");
-  const [openEdit, setOpenEdit] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const authUser = useSelector((state) => state.user.user);
+  const [tab, setTab] = useState("posts");
+  const [editOpen, setEditOpen] = useState(searchParams.get("edit") === "1");
   const [selectedPost, setSelectedPost] = useState(null);
-  const [isFollowing, setIsFollowing] = useState(false);
+  const [peopleModal, setPeopleModal] = useState({ type: null, title: "", people: [] });
   const [followersCount, setFollowersCount] = useState(0);
-  const [listModal, setListModal] = useState({ show: false, title: "", data: [] });
 
-  const fetchData = useCallback(
-    async (silent = false) => {
-      if (!silent) setLoading(true);
-      try {
-        const [{ data: u }, { data: p }] = await Promise.all([
-          API.get(`/user/${id}`),
-          API.get(`/posts/user/${id}`),
-        ]);
-        setUser(u);
-        setPosts(p);
-        setFollowersCount(u.followers?.length || 0);
-        const isActuallyFollowing = authUser
-          ? (u.followers || []).some((f) => (f._id || f) === authUser._id)
-          : false;
-        setIsFollowing(isActuallyFollowing);
-        setSelectedPost((prev) => {
-          if (!prev) return prev;
-          return p.find((post) => post._id === prev._id) || prev;
-        });
-      } catch {
-        toast.error("Failed to load profile");
-      } finally {
-        setLoading(false);
-      }
+  const profileQuery = useCachedQuery(`profile:${id}`, () => usersService.byId(id), { ttl: 60_000 });
+  const postsQuery = useCachedQuery(`posts:user:${id}`, () => postsService.byUser(id), { ttl: 60_000, initialData: [] });
+  const projectsQuery = useCachedQuery(
+    `projects:user:${id}`,
+    async () => {
+      const result = await projectsService.all({ owner: id, page: 1, limit: 12 });
+      return Array.isArray(result) ? result : result.items || [];
     },
-    [id, authUser?._id]
+    { ttl: 60_000, initialData: [] }
   );
 
-  const handlePostUpdate = useCallback((updatedPost) => {
-    if (!updatedPost?._id) return;
-    setPosts((prev) =>
-      prev.map((p) =>
-        p._id === updatedPost._id
-          ? { ...p, ...updatedPost, likedUsers: updatedPost.likes }
-          : p
-      )
-    );
-    setSelectedPost((prev) =>
-      prev?._id === updatedPost._id
-        ? { ...prev, ...updatedPost, likedUsers: updatedPost.likes }
-        : prev
-    );
-  }, []);
-
-  const handlePostDelete = useCallback((postId) => {
-    setPosts((prev) => prev.filter((p) => p._id !== postId));
-    setSelectedPost((prev) => (prev?._id === postId ? null : prev));
-  }, []);
+  const user = profileQuery.data;
+  const posts = useMemo(
+    () => (Array.isArray(postsQuery.data) ? postsQuery.data : []),
+    [postsQuery.data]
+  );
+  const projects = useMemo(
+    () => (Array.isArray(projectsQuery.data) ? projectsQuery.data : []),
+    [projectsQuery.data]
+  );
+  const isOwner = Boolean(authUser?._id && String(authUser._id) === String(id));
+  const loading = profileQuery.loading || postsQuery.loading || projectsQuery.loading;
+  const error = profileQuery.error;
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    setFollowersCount(user?.followers?.length || 0);
+  }, [user?.followers]);
 
-  const handleFollowToggle = async () => {
-    if (!authUser) return toast.warning("Please login first");
-    const action = isFollowing ? "unfollow" : "follow";
-    try {
-      const { data } = await API.put(`/user/${action}/${id}`);
-      setIsFollowing(!isFollowing);
-      setFollowersCount(data.followersCount);
-      toast.success(isFollowing ? "Unfollowed" : `Following ${user.name}`);
-    } catch {
-      toast.error("Action failed");
+  useEffect(() => {
+    if (searchParams.get("edit") === "1") setEditOpen(true);
+  }, [searchParams]);
+
+  const closeEdit = () => {
+    setEditOpen(false);
+    if (searchParams.has("edit")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("edit");
+      setSearchParams(next, { replace: true });
     }
   };
 
-  const fetchListData = async (type) => {
+  const refreshAll = () => {
+    profileQuery.refresh();
+    postsQuery.refresh();
+    projectsQuery.refresh();
+  };
+
+  const openPeople = async (type) => {
     try {
-      const { data } = await API.get(`/user/${type}/${id}`);
-      setListModal({
-        show: true,
-        title: type === "followers" ? "Followers" : "Following",
-        data,
-      });
-    } catch {
-      toast.error("Could not load list");
+      const people = type === "followers" ? await usersService.followers(id) : await usersService.following(id);
+      setPeopleModal({ type, title: type === "followers" ? "Followers" : "Following", people: people || [] });
+    } catch (errorResponse) {
+      toast.error(getErrorMessage(errorResponse, "Could not load connections"));
     }
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 flex flex-col items-center justify-center">
-        <Navbar />
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-          className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full mb-4"
-        />
-        <motion.p
-          className="text-slate-400 font-semibold"
-          animate={{ opacity: [0.6, 1, 0.6] }}
-          transition={{ duration: 1.5, repeat: Infinity }}
-        >
-          Loading profile…
-        </motion.p>
-      </div>
-    );
+  const handlePostUpdate = (updated) => {
+    postsQuery.setData((previous) => (previous || []).map((post) => post._id === updated._id ? { ...post, ...updated } : post));
+    setSelectedPost((previous) => previous?._id === updated._id ? { ...previous, ...updated } : previous);
+  };
+
+  const handlePostDelete = (postId) => {
+    postsQuery.setData((previous) => (previous || []).filter((post) => post._id !== postId));
+    setSelectedPost((previous) => previous?._id === postId ? null : previous);
+    invalidateQueries("posts:feed");
+  };
+
+  const activity = useMemo(() => [
+    ...posts.slice(0, 5).map((post) => ({
+      id: `post-${post._id}`,
+      type: "Published a post",
+      title: post.title || "Untitled post",
+      date: post.createdAt,
+      href: `/post/${post._id}`,
+      icon: FileText,
+    })),
+    ...projects.slice(0, 5).map((project) => ({
+      id: `project-${project._id}`,
+      type: "Shared a project",
+      title: project.title,
+      date: project.createdAt,
+      href: `/projects/${project._id}`,
+      icon: FolderGit2,
+    })),
+  ].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 8), [posts, projects]);
+
+  if (loading && !user) {
+    return <div className="page-container"><LoadingState label="Loading developer profile…" /></div>;
+  }
+  if (error) {
+    return <div className="page-container"><ErrorState onRetry={refreshAll} description="This profile could not be loaded." /></div>;
+  }
+  if (!user) {
+    return <div className="page-container"><EmptyState title="Developer not found" description="The profile may have been removed or the link is no longer valid." /></div>;
   }
 
-  const isOwner = authUser?._id === user?._id;
+  const cover = safeExternalUrl(user.coverImage);
+  const links = externalLinks.map((link) => ({ ...link, url: safeExternalUrl(user[link.key]) })).filter((link) => link.url);
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900">
-      <Navbar />
+    <div className="page-container">
+      <PageHeader
+        eyebrow="Developer profile"
+        title={user.name}
+        subtitle={user.headline || "Building and learning in the DevHub community"}
+        actions={isOwner ? (
+          <>
+            <ButtonLink to="/my-posts" variant="secondary">My posts</ButtonLink>
+            <Button variant="primary" onClick={() => setEditOpen(true)}><Pencil size={15} /> Edit profile</Button>
+          </>
+        ) : (
+          <FollowButton targetId={id} size="md" onChange={(_, count) => setFollowersCount(count)} />
+        )}
+      />
 
-      <div className="max-w-5xl mx-auto px-4 pt-28 pb-16">
+      <section className="panel mb-5 overflow-hidden">
+        <div className="h-32 sm:h-44">
+          {cover ? (
+            <img src={cover} alt={`${user.name}'s cover`} className="h-full w-full object-cover" />
+          ) : (
+            <div className="cover-pattern h-full w-full" />
+          )}
+        </div>
 
-        {/* PROFILE HERO CARD */}
-        <motion.div
-          className="relative bg-slate-800/50 border border-slate-700/50 rounded-3xl p-8 md:p-12 mb-8 overflow-hidden backdrop-blur-sm"
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5 }}
-        >
-          {/* Background glow */}
-          <div className="absolute top-0 right-0 w-72 h-72 bg-indigo-600/10 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none" />
-          <div className="absolute bottom-0 left-0 w-48 h-48 bg-purple-600/10 rounded-full blur-3xl -ml-12 -mb-12 pointer-events-none" />
-
-          <div className="relative z-10 flex flex-col lg:flex-row items-center lg:items-start gap-10">
-            {/* Avatar */}
-            <motion.div
-              className="shrink-0"
-              whileHover={{ scale: 1.04 }}
-              transition={{ duration: 0.2 }}
-            >
-              <div className="relative">
-                <div className="absolute -inset-1 bg-gradient-to-r from-indigo-500 to-purple-600 rounded-[2rem] blur opacity-40" />
-                <img
-                  src={user.avatar || "https://cdn-icons-png.flaticon.com/512/149/149071.png"}
-                  className="relative w-32 h-32 md:w-40 md:h-40 rounded-[2rem] object-cover border-2 border-white/10"
-                  alt="Profile"
-                />
-              </div>
-            </motion.div>
-
-            {/* Info */}
-            <div className="flex-1 text-center lg:text-left">
-              <div className="flex flex-col lg:flex-row lg:items-center gap-4 mb-3">
-                <motion.h1
-                  className="text-4xl font-black text-white tracking-tight"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.2 }}
-                >
-                  {user.name}
-                </motion.h1>
-                <motion.div
-                  className="flex justify-center gap-2"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: 0.3 }}
-                >
-                  {isOwner ? (
-                    <button
-                      onClick={() => setOpenEdit(true)}
-                      className="flex items-center gap-2 px-5 py-2 bg-slate-700/50 border border-slate-600/50 text-slate-300 rounded-xl font-bold hover:bg-indigo-600 hover:text-white hover:border-indigo-600 transition-all text-sm"
-                    >
-                      <AiOutlineSetting /> Setup Hub
-                    </button>
-                  ) : (
-                    <motion.button
-                      onClick={handleFollowToggle}
-                      whileHover={{ scale: 1.04 }}
-                      whileTap={{ scale: 0.96 }}
-                      className={`px-7 py-2 rounded-xl font-black text-sm transition-all ${
-                        isFollowing
-                          ? "bg-slate-700/50 border border-slate-600/50 text-slate-400 hover:bg-rose-500/20 hover:text-rose-400 hover:border-rose-500/30"
-                          : "bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-lg shadow-indigo-500/20"
-                      }`}
-                    >
-                      {isFollowing ? "FOLLOWING" : "FOLLOW"}
-                    </motion.button>
-                  )}
-                </motion.div>
-              </div>
-
-              <motion.p
-                className="text-slate-400 leading-relaxed mb-6 max-w-xl"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.25 }}
-              >
-                {user.bio || "No bio added yet."}
-              </motion.p>
-
-              {/* Skills */}
-              {user.skills?.length > 0 && (
-                <motion.div
-                  className="flex flex-wrap justify-center lg:justify-start gap-2 mb-8"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: 0.3 }}
-                >
-                  {user.skills.map((skill, idx) => (
-                    <motion.span
-                      key={idx}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/10 text-indigo-300 rounded-full text-xs font-black uppercase tracking-wider border border-indigo-500/20"
-                      whileHover={{ scale: 1.05, backgroundColor: "rgba(99,102,241,0.2)" }}
-                    >
-                      <AiOutlineThunderbolt className="text-indigo-400" /> {skill}
-                    </motion.span>
-                  ))}
-                </motion.div>
+        <div className="relative px-4 pb-5 sm:px-6">
+          <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+              {user.avatar ? (
+                <img src={safeExternalUrl(user.avatar)} alt={user.name} className="h-24 w-24 rounded-2xl border-4 border-surface object-cover shadow-sm sm:h-28 sm:w-28" />
+              ) : (
+                <Avatar name={user.name} size={112} square className="rounded-2xl border-4 border-surface shadow-sm" />
               )}
+              <div className="pb-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-xl font-bold tracking-[-0.02em] text-ink">{user.name}</h2>
+                  {isOwner && <Badge tone="brand">You</Badge>}
+                </div>
+                <p className="text-sm text-muted">{getUsername(user)}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+                  {user.location && <span className="inline-flex items-center gap-1"><MapPin size={13} /> {user.location}</span>}
+                  {user.createdAt && <span className="inline-flex items-center gap-1"><CalendarDays size={13} /> Joined {formatDate(user.createdAt, { month: "long", year: "numeric" })}</span>}
+                </div>
+              </div>
+            </div>
 
-              {/* Stats */}
-              <motion.div
-                className="flex gap-8 justify-center lg:justify-start border-t border-slate-700/40 pt-6"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.35 }}
-              >
-                {[
-                  { label: "Followers", value: followersCount, onClick: () => fetchListData("followers") },
-                  { label: "Following", value: user.following?.length || 0, onClick: () => fetchListData("following") },
-                  { label: "Posts", value: posts.length, onClick: null },
-                ].map(({ label, value, onClick }) => (
-                  <div
-                    key={label}
-                    onClick={onClick}
-                    className={`group ${onClick ? "cursor-pointer" : ""}`}
-                  >
-                    <span className="block text-2xl font-black text-white group-hover:text-indigo-400 transition-colors">
-                      {value}
-                    </span>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                      {label}
-                    </span>
-                  </div>
-                ))}
-              </motion.div>
+            <div className="flex flex-wrap items-center gap-1.5 pb-1">
+              {links.map((link) => (
+                <a key={link.key} href={link.url} target="_blank" rel="noopener noreferrer" className="chip" title={link.label}>
+                  <link.icon size={14} /> {link.label}
+                </a>
+              ))}
+              {isOwner && <IconButton label="Edit profile" onClick={() => setEditOpen(true)}><Pencil size={16} /></IconButton>}
             </div>
           </div>
-        </motion.div>
 
-        {/* TABS */}
-        <motion.div
-          className="flex gap-2 mb-8"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-        >
-          {["posts", "projects"].map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-7 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
-                activeTab === tab
-                  ? "bg-indigo-600 text-white shadow-lg shadow-indigo-500/20"
-                  : "bg-slate-800/40 border border-slate-700/40 text-slate-400 hover:text-white hover:bg-slate-700/50"
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
-        </motion.div>
+          {user.bio && <p className="mt-5 max-w-3xl text-sm leading-6 text-inksoft">{user.bio}</p>}
 
-        {/* POSTS GRID */}
-        <AnimatePresence mode="wait">
-          {activeTab === "posts" ? (
-            <motion.div
-              key="posts"
-              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.3 }}
-            >
-              {posts.length > 0 ? (
-                posts.map((post, idx) => (
-                  <motion.div
-                    key={post._id}
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ delay: idx * 0.04 }}
-                  >
-                    <PostGridItem
-                      post={post}
-                      onOpen={() => setSelectedPost(post)}
-                      isOwner={isOwner}
-                      refresh={() => fetchData(true)}
-                      onPostDelete={handlePostDelete}
-                    />
-                  </motion.div>
-                ))
-              ) : (
-                <motion.div
-                  className="col-span-full py-20 text-center bg-slate-800/30 border border-dashed border-slate-700/50 rounded-2xl"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                >
-                  <div className="text-4xl mb-3">📸</div>
-                  <p className="text-slate-500 font-bold uppercase tracking-tighter text-sm">No Posts Yet</p>
-                </motion.div>
-              )}
-            </motion.div>
-          ) : (
-            <motion.div
-              key="projects"
-              className="py-20 text-center bg-slate-800/30 border border-dashed border-slate-700/50 rounded-2xl"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-            >
-              <div className="text-4xl mb-3">🚀</div>
-              <p className="text-slate-500 font-bold uppercase tracking-tighter text-sm">Coming Soon</p>
-            </motion.div>
+          {user.skills?.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-1.5">
+              {user.skills.map((skill) => <span key={skill} className="tag">{skill}</span>)}
+            </div>
           )}
-        </AnimatePresence>
-      </div>
 
-      {/* Followers/Following Modal */}
-      <AnimatePresence>
-        {listModal.show && (
-          <motion.div
-            className="fixed inset-0 z-[100] bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            <motion.div
-              className="bg-slate-900 border border-slate-700/50 w-full max-w-sm rounded-3xl p-8 shadow-2xl"
-              initial={{ opacity: 0, scale: 0.92, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.92, y: 20 }}
-            >
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-2xl font-black text-white tracking-tight">{listModal.title}</h2>
-                <button
-                  onClick={() => setListModal({ ...listModal, show: false })}
-                  className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-xl transition-all"
-                >
-                  <AiOutlineClose size={20} />
-                </button>
-              </div>
-              <div className="max-h-80 overflow-y-auto space-y-2">
-                {listModal.data.map((u) => (
-                  <Link
-                    key={u._id}
-                    to={`/profile/${u._id}`}
-                    onClick={() => setListModal({ ...listModal, show: false })}
-                    className="flex items-center gap-4 p-3 hover:bg-white/5 rounded-2xl transition-all"
-                  >
-                    <img
-                      src={u.avatar || "https://cdn-icons-png.flaticon.com/512/149/149071.png"}
-                      className="w-10 h-10 rounded-xl object-cover border border-slate-700/50"
-                      alt=""
-                    />
-                    <p className="font-bold text-slate-200 text-sm">{u.name}</p>
-                  </Link>
+          <div className="mt-5 flex flex-wrap gap-6 border-t border-line pt-4">
+            <StatButton label="Followers" value={followersCount} onClick={() => openPeople("followers")} />
+            <StatButton label="Following" value={user.following?.length} onClick={() => openPeople("following")} />
+            <StatButton label="Posts" value={posts.length} onClick={() => setTab("posts")} />
+            <StatButton label="Projects" value={projects.length} onClick={() => setTab("projects")} />
+          </div>
+        </div>
+      </section>
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0">
+          <Tabs items={tabs} value={tab} onChange={setTab} className="mb-5" />
+
+          {tab === "posts" && (
+            posts.length ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {posts.map((post) => (
+                  <PostGridItem
+                    key={post._id}
+                    post={post}
+                    isOwner={isOwner}
+                    onOpen={() => setSelectedPost(post)}
+                    refresh={refreshAll}
+                    onPostDelete={handlePostDelete}
+                  />
                 ))}
               </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            ) : (
+              <EmptyState
+                icon={FileText}
+                title={isOwner ? "You haven't published yet" : "No posts yet"}
+                description={isOwner ? "Share a technical idea, resource, or project update." : "Posts from this developer will appear here."}
+                action={isOwner && <ButtonLink to="/create" variant="primary" className="mt-2"><Plus size={15} /> Create a post</ButtonLink>}
+              />
+            )
+          )}
 
-      {openEdit && (
-        <EditProfileModal user={user} close={() => { setOpenEdit(false); fetchData(); }} />
-      )}
+          {tab === "projects" && (
+            projects.length ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {projects.map((project) => <ProjectCard key={project._id} project={project} />)}
+              </div>
+            ) : (
+              <EmptyState
+                icon={FolderGit2}
+                title={isOwner ? "No projects showcased" : "No projects yet"}
+                description={isOwner ? "Add a project with a repository, live demo, and technology stack." : "Projects from this developer will appear here."}
+                action={isOwner && <ButtonLink to="/projects" variant="primary" className="mt-2">Browse projects</ButtonLink>}
+              />
+            )
+          )}
+
+          {tab === "activity" && (
+            <SectionCard title="Recent developer activity">
+              {activity.length ? (
+                <div className="divide-y divide-line">
+                  {activity.map((item) => (
+                    <Link key={item.id} to={item.href} className="group flex items-center gap-3 py-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brandsoft text-brand"><item.icon size={16} /></span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-ink group-hover:text-brand">{item.title}</span>
+                        <span className="block text-xs text-muted">{item.type} · {formatDate(item.date)}</span>
+                      </span>
+                      <span className="text-xs text-faint">View →</span>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted">No public activity yet.</p>
+              )}
+            </SectionCard>
+          )}
+
+          {tab === "about" && (
+            <div className="space-y-4">
+              <SectionCard title="Experience">
+                {user.experience ? (
+                  <p className="whitespace-pre-wrap text-sm leading-7 text-inksoft">{user.experience}</p>
+                ) : (
+                  <p className="text-sm text-muted">{isOwner ? "Add your roles, technical focus, and notable work." : "No experience details added yet."}</p>
+                )}
+              </SectionCard>
+              <SectionCard title="Portfolio links">
+                {links.length ? (
+                  <div className="flex flex-wrap gap-2">
+                    {links.map((link) => (
+                      <a key={link.key} href={link.url} target="_blank" rel="noopener noreferrer" className="chip"><link.icon size={14} /> {link.label}</a>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted">{isOwner ? "Add your website, GitHub, and LinkedIn links." : "No public links added yet."}</p>
+                )}
+              </SectionCard>
+              <SectionCard title="Technologies & skills">
+                {user.skills?.length ? (
+                  <div className="flex flex-wrap gap-1.5">{user.skills.map((skill) => <span key={skill} className="tag">{skill}</span>)}</div>
+                ) : (
+                  <p className="text-sm text-muted">{isOwner ? "Add skills so other developers can discover your expertise." : "No skills listed yet."}</p>
+                )}
+              </SectionCard>
+            </div>
+          )}
+        </div>
+
+        <aside className="space-y-4">
+          <SectionCard title="Developer identity">
+            <dl className="space-y-2.5 text-sm">
+              <div className="flex justify-between gap-3"><dt className="text-muted">Username</dt><dd className="truncate font-semibold text-ink">{getUsername(user)}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-muted">Location</dt><dd className="truncate font-semibold text-ink">{user.location || "Not set"}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-muted">Member since</dt><dd className="font-semibold text-ink">{formatDate(user.createdAt, { month: "short", year: "numeric" }) || "—"}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-muted">Contributions</dt><dd className="font-semibold text-ink">{posts.length + projects.length}</dd></div>
+            </dl>
+          </SectionCard>
+
+          <SectionCard title="Connections">
+            <div className="space-y-2">
+              <button type="button" onClick={() => openPeople("followers")} className="sidebar-link"><Users size={16} /> View followers <span className="ml-auto text-xs">{formatCount(followersCount)}</span></button>
+              <button type="button" onClick={() => openPeople("following")} className="sidebar-link"><Users size={16} /> View following <span className="ml-auto text-xs">{formatCount(user.following?.length)}</span></button>
+            </div>
+          </SectionCard>
+
+          {isOwner && (
+            <SectionCard title="Complete your profile">
+              <div className="space-y-2.5 text-sm text-muted">
+                {[
+                  [Boolean(user.headline), "Add a professional headline"],
+                  [Boolean(user.bio), "Write a short bio"],
+                  [Boolean(user.skills?.length), "List your core technologies"],
+                  [Boolean(user.github || user.website), "Link your portfolio or GitHub"],
+                ].map(([done, label]) => (
+                  <div key={label} className="flex items-center gap-2">
+                    <span className={cx("h-2 w-2 rounded-full", done ? "bg-success" : "bg-warning")} /> {label}
+                  </div>
+                ))}
+              </div>
+              <Button variant="secondary" className="btn-block mt-4" onClick={() => setEditOpen(true)}>Edit profile</Button>
+            </SectionCard>
+          )}
+        </aside>
+      </div>
+
+      <Modal
+        open={Boolean(peopleModal.type)}
+        onClose={() => setPeopleModal({ type: null, title: "", people: [] })}
+        title={peopleModal.title}
+        description={pluralize(peopleModal.people.length, "developer")}
+        size="sm"
+        bodyClassName="p-2"
+      >
+        <PeopleList people={peopleModal.people} close={() => setPeopleModal({ type: null, title: "", people: [] })} />
+      </Modal>
+
       {selectedPost && (
         <PostModal
           post={selectedPost}
           close={() => setSelectedPost(null)}
-          refresh={() => fetchData(true)}
+          refresh={refreshAll}
           onPostUpdate={handlePostUpdate}
           onPostDelete={handlePostDelete}
+        />
+      )}
+
+      {isOwner && (
+        <EditProfileModal
+          open={editOpen}
+          user={user}
+          close={closeEdit}
+          onSaved={refreshAll}
         />
       )}
     </div>

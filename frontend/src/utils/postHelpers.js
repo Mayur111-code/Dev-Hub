@@ -1,10 +1,17 @@
+export const getId = (value) => String(value?._id || value || "");
+
 export const normalizeLikeIds = (likes = []) =>
-  likes.map((l) => (typeof l === "string" ? l : l?._id)).filter(Boolean);
+  likes.map(getId).filter(Boolean);
 
 export const normalizeLikedUsers = (likes = [], fallback = []) => {
-  const users = likes.filter((l) => typeof l === "object" && l?._id);
+  const users = likes.filter((like) => like && typeof like === "object" && like._id);
   return users.length ? users : fallback;
 };
 
 export const isPostLiked = (likes = [], userId) =>
-  normalizeLikeIds(likes).includes(userId);
+  Boolean(userId) && normalizeLikeIds(likes).includes(String(userId));
+
+export const postExcerpt = (post = {}, length = 180) => {
+  const text = String(post.title || post.content || "").replace(/```[\s\S]*?```/g, " ").replace(/[#*_>`~]/g, "");
+  return text.length > length ? `${text.slice(0, length - 1).trimEnd()}…` : text;
+};

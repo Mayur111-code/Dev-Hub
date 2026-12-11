@@ -2,9 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/devlogo.jpg" />
+    <link rel="icon" type="image/svg+xml" href="/devhub-mark.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>The DevHub</title>
+    <meta name="description" content="DevHub — a professional community for developers to share work, ask questions, discover people, and build together." />
+    <meta name="theme-color" content="#f6f8fb" />
+    <title>DevHub — Build in public, together</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("devhub-theme");
+          var systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.dataset.theme = saved || (systemDark ? "dark" : "light");
+        } catch (error) {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

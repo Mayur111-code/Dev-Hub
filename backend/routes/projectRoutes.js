@@ -1,89 +1,39 @@
 import express from "express";
 import {
+  acceptRequest,
+  addProjectComment,
+  applyToProject,
   createProject,
+  deleteProject,
+  deleteProjectComment,
   getAllProjects,
   getProjectById,
-  updateProject,
-  deleteProject,
-  applyToProject,
-  acceptRequest,
   rejectRequest,
-  removeMember
+  removeMember,
+  toggleProjectLike,
+  updateProject,
 } from "../controllers/projectController.js";
-
 import authMiddleware from "../middleware/authMiddleware.js";
+import upload from "../middleware/upload.js";
 
 const router = express.Router();
 
-/* ---------------------------
-   CREATE PROJECT
----------------------------- */
-router.post("/create", authMiddleware, createProject);
+router.use(authMiddleware);
 
-/* ---------------------------
-   GET ALL PROJECTS
----------------------------- */
-router.get(
-  "/all",
-  authMiddleware,
-  getAllProjects
-);
+router.post("/create", upload.single("file"), createProject);
+router.get("/all", getAllProjects);
+router.put("/update/:id", upload.single("file"), updateProject);
+router.delete("/delete/:id", deleteProject);
 
-/* ---------------------------
-   GET PROJECT DETAILS
----------------------------- */
-router.get(
-  "/:id",
-  authMiddleware,
-  getProjectById
-);
+router.post("/apply/:id", applyToProject);
+router.put("/accept/:projectId/:requestId", acceptRequest);
+router.put("/reject/:projectId/:requestId", rejectRequest);
+router.delete("/remove-member/:projectId/:userId", removeMember);
 
-/* ---------------------------
-   UPDATE PROJECT
----------------------------- */
-router.put("/update/:id", authMiddleware, updateProject);
+router.put("/like/:id", toggleProjectLike);
+router.post("/comment/:id", addProjectComment);
+router.delete("/comment/:id/:commentId", deleteProjectComment);
 
-/* ---------------------------
-   DELETE PROJECT
----------------------------- */
-router.delete(
-  "/delete/:id",
-  authMiddleware,
-  deleteProject
-);
-
-/* ---------------------------
-   APPLY TO PROJECT
----------------------------- */
-router.post(
-  "/apply/:id",
-  authMiddleware,
-  applyToProject
-);
-
-/* ---------------------------
-   ACCEPT REQUEST
----------------------------- */
-router.put(
-  "/accept/:projectId/:requestId",
-  authMiddleware,
-  acceptRequest
-);
-
-/* ---------------------------
-   REJECT REQUEST
----------------------------- */
-router.put(
-  "/reject/:projectId/:requestId",
-  authMiddleware,
-  rejectRequest
-);
-
-router.delete(
-  "/remove-member/:projectId/:userId",
-  authMiddleware,
-  removeMember
-);
-
+router.get("/:id", getProjectById);
 
 export default router;

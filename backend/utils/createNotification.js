@@ -1,25 +1,30 @@
 import Notification from "../model/Notification.js";
 
 /**
- * createNotification helper
- * params: { user, sender, type, postId, projectId }
- * user = the user who should receive the notification
- * sender = the user who triggered the action
+ * Create one notification for a user. Self-notifications are ignored.
  */
-const createNotification = async ({ user, sender, type, postId = null, projectId = null }) => {
+const createNotification = async ({
+  user,
+  sender,
+  type,
+  postId = null,
+  projectId = null,
+  questionId = null,
+}) => {
   try {
-    // don't create self-notifications
-    if (!user || user.toString() === sender?.toString()) return;
+    if (!user || !sender || user.toString() === sender.toString()) return null;
 
-    await Notification.create({
+    return await Notification.create({
       user,
       sender,
       type,
       postId,
-      projectId
+      projectId,
+      questionId,
     });
-  } catch (err) {
-    console.log("Notification error:", err.message);
+  } catch (error) {
+    console.error("Notification error:", error.message);
+    return null;
   }
 };
 

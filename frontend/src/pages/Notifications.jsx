@@ -1,274 +1,176 @@
-import { useEffect, useState, useCallback } from "react";
-import { motion, AnimatePresence } from "motion/react";
-import API from "../api/axios";
-import timeAgo from "../utils/timeAgo";
+import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import {
+  AtSign,
+  Bell,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  CircleHelp,
+  FolderGit2,
+  Heart,
+  MessageCircle,
+  Reply,
+  Trash2,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import { toast } from "sonner";
-import Navbar from "../components/layout/Navbar";
-import { AiOutlineBell, AiOutlineCheckCircle, AiOutlineDelete, AiOutlineInbox } from "react-icons/ai";
-import { Zap } from "lucide-react";
+import { notifications as notificationsService } from "../api/services";
+import { invalidateQueries } from "../api/queryCache";
+import { useCachedQuery } from "../hooks/useCachedQuery";
+import { getErrorMessage } from "../utils/apiError";
+import { cx } from "../utils/cx";
+import timeAgo from "../utils/timeAgo";
+import Avatar from "../components/ui/Avatar";
+import { Badge } from "../components/ui/Badge";
+import { Button, IconButton } from "../components/ui/Button";
+import PageHeader from "../components/ui/PageHeader";
+import Tabs from "../components/ui/Tabs";
+import { EmptyState, ErrorState, LoadingState } from "../components/ui/States";
+
+const meta = {
+  like: { icon: Heart, label: "liked your post", tone: "text-danger" },
+  comment: { icon: MessageCircle, label: "commented on your post", tone: "text-brand" },
+  reply: { icon: Reply, label: "replied to your comment", tone: "text-brand" },
+  mention: { icon: AtSign, label: "mentioned you", tone: "text-warning" },
+  follow: { icon: UserPlus, label: "started following you", tone: "text-brand" },
+  answer: { icon: CircleHelp, label: "answered your question", tone: "text-brand" },
+  accepted_answer: { icon: CheckCircle2, label: "accepted your answer", tone: "text-success" },
+  project_like: { icon: Heart, label: "liked your project", tone: "text-danger" },
+  project_comment: { icon: MessageCircle, label: "commented on your project", tone: "text-brand" },
+  collab_request: { icon: Users, label: "sent a collaboration request", tone: "text-brand" },
+  collab_accepted: { icon: CheckCircle2, label: "accepted your collaboration request", tone: "text-success" },
+  removed_from_project: { icon: FolderGit2, label: "updated your project membership", tone: "text-warning" },
+};
+
+const targetFor = (notification) => {
+  if (notification.questionId?._id) return `/questions/${notification.questionId._id}`;
+  if (notification.projectId?._id) return `/projects/${notification.projectId._id}`;
+  if (notification.postId?._id) return `/post/${notification.postId._id}`;
+  if (notification.type === "follow" && notification.sender?._id) return `/profile/${notification.sender._id}`;
+  return "/notifications";
+};
 
 export default function Notifications() {
-  const [list, setList] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState("all");
+  const { data, loading, error, refresh, setData } = useCachedQuery(
+    "notifications:my",
+    () => notificationsService.my(),
+    { ttl: 30_000, initialData: [] }
+  );
+  const list = Array.isArray(data) ? data : [];
+  const unreadCount = list.filter((notification) => !notification.isRead).length;
+  const visible = filter === "unread" ? list.filter((notification) => !notification.isRead) : list;
 
-  const loadNotifications = useCallback(async () => {
+  const markOne = useCallback(async (id) => {
     try {
-      const { data } = await API.get("/notifications/my");
-      setList(data);
-    } catch (err) {
-      toast.error("Failed to sync notifications");
-    } finally {
-      setLoading(false);
+      await notificationsService.markRead(id);
+      setData((previous) => (previous || []).map((item) => item._id === id ? { ...item, isRead: true } : item));
+      invalidateQueries("notifications:unread");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not mark notification as read"));
     }
-  }, []);
+  }, [setData]);
 
-  useEffect(() => {
-    loadNotifications();
-  }, [loadNotifications]);
-
-  const markAll = async () => {
+  const markAll = useCallback(async () => {
     try {
-      await API.put("/notifications/read-all");
-      setList((prev) => prev.map((n) => ({ ...n, isRead: true })));
-      toast.success("All caught up!");
-    } catch {
-      toast.error("Failed to mark read");
+      await notificationsService.markAllRead();
+      setData((previous) => (previous || []).map((item) => ({ ...item, isRead: true })));
+      invalidateQueries("notifications:unread");
+      toast.success("All caught up");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not update notifications"));
     }
-  };
+  }, [setData]);
 
-  const markOne = async (id) => {
+  const deleteOne = useCallback(async (id) => {
     try {
-      await API.put(`/notifications/read/${id}`);
-      setList((prev) => prev.map((n) => (n._id === id ? { ...n, isRead: true } : n)));
-    } catch {
-      toast.error("Action failed");
-    }
-  };
-
-  const deleteOne = async (id) => {
-    try {
-      await API.delete(`/notifications/delete/${id}`);
-      setList((prev) => prev.filter((n) => n._id !== id));
+      await notificationsService.remove(id);
+      setData((previous) => (previous || []).filter((item) => item._id !== id));
+      invalidateQueries("notifications:unread");
       toast.info("Notification removed");
-    } catch {
-      toast.error("Failed to delete");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not remove notification"));
     }
-  };
+  }, [setData]);
 
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 flex flex-col items-center justify-center">
-        <Navbar />
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-          className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full mb-4"
-        />
-        <motion.p
-          className="text-slate-400 font-semibold"
-          animate={{ opacity: [0.6, 1, 0.6] }}
-          transition={{ duration: 1.5, repeat: Infinity }}
-        >
-          Loading notifications…
-        </motion.p>
-      </div>
-    );
-  }
-
-  const unreadCount = list.filter((n) => !n.isRead).length;
+  const tabs = useMemo(() => [
+    { id: "all", label: `All (${list.length})` },
+    { id: "unread", label: `Unread (${unreadCount})` },
+  ], [list.length, unreadCount]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900">
-      <Navbar />
-
-      <div className="max-w-4xl mx-auto px-4 pt-28 pb-16">
-        {/* Header */}
-        <motion.div
-          className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-10"
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5 }}
-        >
-          <div>
-            <motion.div
-              className="flex items-center gap-2 mb-3"
-              initial={{ opacity: 0, x: -20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.1 }}
-            >
-              <span className="px-3 py-1 bg-indigo-500/20 text-indigo-300 text-[10px] font-bold uppercase tracking-wider rounded-full border border-indigo-500/30 flex items-center gap-1">
-                <Zap size={12} /> Hub Updates
-              </span>
-              {unreadCount > 0 && (
-                <span className="px-3 py-1 bg-rose-500/20 text-rose-300 text-[10px] font-bold uppercase tracking-wider rounded-full border border-rose-500/30">
-                  {unreadCount} New
-                </span>
-              )}
-            </motion.div>
-            <motion.h1
-              className="text-4xl sm:text-5xl font-black text-white tracking-tight"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.15 }}
-            >
-              Activity
-            </motion.h1>
-            <motion.p
-              className="text-slate-400 mt-2"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ delay: 0.2 }}
-            >
-              Your latest interactions and updates.
-            </motion.p>
-          </div>
-
-          {list.some((n) => !n.isRead) && (
-            <motion.button
-              onClick={markAll}
-              className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600/20 border border-indigo-500/30 text-indigo-300 text-sm font-bold rounded-xl hover:bg-indigo-600 hover:text-white hover:border-indigo-600 transition-all"
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.15 }}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.96 }}
-            >
-              <AiOutlineCheckCircle size={18} /> Mark All Read
-            </motion.button>
-          )}
-        </motion.div>
-
-        {/* Notification List */}
-        <AnimatePresence mode="popLayout">
-          {list.length === 0 ? (
-            <motion.div
-              key="empty"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-slate-800/30 border border-dashed border-slate-700/50 rounded-3xl p-16 text-center"
-            >
-              <motion.div
-                className="w-20 h-20 bg-slate-800/50 border border-slate-700/50 rounded-full flex items-center justify-center mx-auto mb-4"
-                animate={{ y: [0, -8, 0] }}
-                transition={{ duration: 3, repeat: Infinity }}
-              >
-                <AiOutlineInbox className="text-slate-500 text-4xl" />
-              </motion.div>
-              <h3 className="text-white font-black text-xl">Inbox is Empty</h3>
-              <p className="text-slate-400 text-sm mt-2">We'll let you know when something happens.</p>
-            </motion.div>
-          ) : (
-            <motion.div
-              key="list"
-              className="space-y-3"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ staggerChildren: 0.07 }}
-            >
-              {list.map((n, idx) => (
-                <motion.div
-                  key={n._id}
-                  layout
-                  initial={{ opacity: 0, y: 16 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, x: -20, height: 0 }}
-                  transition={{ delay: idx * 0.04, duration: 0.3 }}
-                  className={`group relative p-5 rounded-2xl border transition-all duration-300 ${
-                    n.isRead
-                      ? "bg-slate-800/30 border-slate-700/30 opacity-60 hover:opacity-100"
-                      : "bg-slate-800/60 border-indigo-500/20 shadow-lg shadow-indigo-500/5 ring-1 ring-indigo-500/10"
-                  }`}
-                >
-                  {/* Unread indicator */}
-                  {!n.isRead && (
-                    <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-8 bg-indigo-500 rounded-r-full" />
-                  )}
-
-                  <div className="flex items-center gap-4 pl-2">
-                    {/* Avatar */}
-                    <Link to={`/profile/${n.sender?._id}`} className="shrink-0">
-                      <motion.img
-                        whileHover={{ scale: 1.08 }}
-                        src={n.sender?.avatar || "https://cdn-icons-png.flaticon.com/512/149/149071.png"}
-                        className="w-12 h-12 rounded-2xl object-cover border-2 border-slate-700/50"
-                        alt=""
-                      />
-                    </Link>
-
-                    {/* Content */}
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm leading-snug">
-                        <Link
-                          to={`/profile/${n.sender?._id}`}
-                          className="font-black text-white hover:text-indigo-400 transition-colors"
-                        >
-                          {n.sender?.name}
-                        </Link>
-                        <span className="ml-1.5 text-slate-400 font-medium">
-                          {n.type === "like" && "liked your recent post ❤️"}
-                          {n.type === "comment" && "left a comment on your work 💬"}
-                          {n.type === "follow" && "is now following your hub 👤"}
-                          {n.type === "collab_request" && "sent you a collab request 🤝"}
-                          {n.type === "collab_accepted" && "accepted the collaboration ✅"}
-                        </span>
-                      </div>
-                      <p className="text-[11px] font-bold text-indigo-400/70 uppercase tracking-widest mt-1.5 flex items-center gap-1">
-                        <span className="w-1 h-1 rounded-full bg-indigo-500 block" />
-                        {timeAgo(n.createdAt)}
-                      </p>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex gap-2 shrink-0">
-                      {!n.isRead && (
-                        <motion.button
-                          onClick={() => markOne(n._id)}
-                          whileHover={{ scale: 1.1 }}
-                          whileTap={{ scale: 0.9 }}
-                          className="p-2.5 bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 rounded-xl hover:bg-indigo-600 hover:text-white hover:border-indigo-600 transition-all"
-                          title="Mark as read"
-                        >
-                          <AiOutlineCheckCircle size={18} />
-                        </motion.button>
-                      )}
-                      <motion.button
-                        onClick={() => deleteOne(n._id)}
-                        whileHover={{ scale: 1.1 }}
-                        whileTap={{ scale: 0.9 }}
-                        className="p-2.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl hover:bg-rose-500 hover:text-white hover:border-rose-500 transition-all opacity-0 group-hover:opacity-100"
-                        title="Delete"
-                      >
-                        <AiOutlineDelete size={18} />
-                      </motion.button>
-                    </div>
-                  </div>
-                </motion.div>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Footer */}
-        {list.length > 0 && (
-          <motion.div
-            className="mt-12 flex flex-col items-center gap-3"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.5 }}
-          >
-            <motion.div
-              className="h-[1px] w-16 bg-gradient-to-r from-transparent via-indigo-500/50 to-transparent"
-              animate={{ width: [64, 100, 64] }}
-              transition={{ duration: 3, repeat: Infinity }}
-            />
-            <p className="text-slate-500 text-xs font-bold uppercase tracking-widest">
-              {unreadCount > 0 ? `${unreadCount} unread · ` : "All caught up · "}{list.length} total
-            </p>
-          </motion.div>
+    <div className="page-container-narrow">
+      <PageHeader
+        eyebrow="Activity"
+        title="Notifications"
+        subtitle="Follow interactions with your posts, questions, projects, and profile."
+        actions={unreadCount > 0 && (
+          <Button variant="secondary" onClick={markAll}><CheckCheck size={15} /> Mark all as read</Button>
         )}
-      </div>
+      />
+
+      <Tabs items={tabs} value={filter} onChange={setFilter} className="mb-5" />
+
+      {loading ? (
+        <LoadingState label="Loading notifications…" />
+      ) : error ? (
+        <ErrorState onRetry={refresh} description="Your activity could not be loaded." />
+      ) : visible.length === 0 ? (
+        <EmptyState
+          icon={Bell}
+          title={filter === "unread" ? "You're all caught up" : "No notifications yet"}
+          description={filter === "unread" ? "New interactions will appear here." : "Likes, comments, follows, answers, and project activity will appear here."}
+        />
+      ) : (
+        <div className="space-y-2.5">
+          {visible.map((notification) => {
+            const type = meta[notification.type] || { icon: Bell, label: "interacted with your work", tone: "text-brand" };
+            const Icon = type.icon;
+            const sender = notification.sender || {};
+            const target = targetFor(notification);
+
+            return (
+              <article
+                key={notification._id}
+                className={cx("panel flex items-start gap-3 p-3 sm:p-4", !notification.isRead && "notification-unread")}
+              >
+                <Link to={sender._id ? `/profile/${sender._id}` : "/notifications"} className="shrink-0">
+                  <Avatar src={sender.avatar} name={sender.name} size={40} />
+                </Link>
+
+                <Link
+                  to={target}
+                  onClick={() => !notification.isRead && markOne(notification._id)}
+                  className="min-w-0 flex-1"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Icon size={15} className={type.tone} />
+                    <span className="text-sm font-bold text-ink">{sender.name || "A developer"}</span>
+                    <span className="text-sm text-muted">{type.label}</span>
+                    {!notification.isRead && <Badge tone="brand">New</Badge>}
+                  </div>
+                  <p className="mt-1 text-xs text-muted">
+                    {notification.postId?.title || notification.projectId?.title || notification.questionId?.title || "Open activity"} · {timeAgo(notification.createdAt)}
+                  </p>
+                </Link>
+
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {!notification.isRead && (
+                    <IconButton label="Mark as read" onClick={() => markOne(notification._id)} className="h-8 w-8">
+                      <Check size={15} />
+                    </IconButton>
+                  )}
+                  <IconButton label="Delete notification" onClick={() => deleteOne(notification._id)} className="h-8 w-8 hover:text-danger">
+                    <Trash2 size={15} />
+                  </IconButton>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

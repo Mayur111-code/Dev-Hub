@@ -1,46 +1,39 @@
 import express from "express";
 import {
-  createPost,
-  getPosts,
-  likePost,
   addComment,
-  updatePost,
-  deletePost,
-  getPostsByUser,
+  createPost,
   deleteComment,
+  deletePost,
+  getFeed,
+  getPostById,
+  getPosts,
+  getPostsByUser,
+  getTrendingTags,
+  likePost,
   updateComment,
-  
+  updatePost,
 } from "../controllers/postController.js";
-
 import authMiddleware from "../middleware/authMiddleware.js";
 import upload from "../middleware/upload.js";
 
 const router = express.Router();
 
-// CREATE POST (supports image/video upload)
-router.post("/create", authMiddleware, upload.single("file"), createPost);
+router.use(authMiddleware);
 
-// UPDATE POST (supports new image/video upload)
-router.put("/update/:id", authMiddleware, upload.single("file"), updatePost);
+router.post("/create", upload.single("file"), createPost);
+router.put("/update/:id", upload.single("file"), updatePost);
+router.delete("/delete/:id", deletePost);
 
-// DELETE POST
-router.delete("/delete/:id", authMiddleware, deletePost);
+router.get("/all", getPosts);
+router.get("/feed", getFeed);
+router.get("/tags/trending", getTrendingTags);
+router.get("/user/:id", getPostsByUser);
 
-// GET ALL POSTS
-router.get("/all", authMiddleware, getPosts);
+router.put("/like/:id", likePost);
+router.put("/comment/:id", addComment);
+router.put("/comment/:id/:commentId", updateComment);
+router.delete("/comment/:id/:commentId", deleteComment);
 
-//get post by user
-router.get("/user/:id", authMiddleware, getPostsByUser);
-
-// LIKE POST
-router.put("/like/:id", authMiddleware, likePost);
-
-// ADD COMMENT
-router.put("/comment/:id", authMiddleware, addComment);
-router.put("/comment/:id/:commentId", authMiddleware, updateComment);
-router.delete("/comment/:id/:commentId", authMiddleware, deleteComment);
-
-
-
+router.get("/:id", getPostById);
 
 export default router;
