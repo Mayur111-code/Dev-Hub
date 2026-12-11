@@ -202,9 +202,9 @@ export default function Profile() {
       />
 
       <section className="panel mb-5 overflow-hidden">
-        <div className="h-32 sm:h-44">
+        <div className="profile-cover">
           {cover ? (
-            <img src={cover} alt={`${user.name}'s cover`} className="h-full w-full object-cover" />
+            <img src={cover} alt={`${user.name}'s cover`} />
           ) : (
             <div className="cover-pattern h-full w-full" />
           )}
@@ -212,13 +212,13 @@ export default function Profile() {
 
         <div className="relative px-4 pb-5 sm:px-6">
           <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
               {user.avatar ? (
                 <img src={safeExternalUrl(user.avatar)} alt={user.name} className="h-24 w-24 rounded-2xl border-4 border-surface object-cover shadow-sm sm:h-28 sm:w-28" />
               ) : (
                 <Avatar name={user.name} size={112} square className="rounded-2xl border-4 border-surface shadow-sm" />
               )}
-              <div className="pb-1">
+              <div className="pb-1 sm:mt-14">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-xl font-bold tracking-[-0.02em] text-ink">{user.name}</h2>
                   {isOwner && <Badge tone="brand">You</Badge>}
