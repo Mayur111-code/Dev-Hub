@@ -11,7 +11,11 @@ import Footer from "./Footer";
 
 function ScrollToTop() {
   const { pathname, search } = useLocation();
-  useEffect(() => window.scrollTo(0, 0), [pathname, search]);
+  useEffect(() => {
+    // Some browsers return a Promise from scrollTo. An effect must return
+    // undefined or a cleanup function, never that Promise.
+    window.scrollTo(0, 0);
+  }, [pathname, search]);
   return null;
 }
 
