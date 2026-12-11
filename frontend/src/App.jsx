@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useDispatch } from "react-redux";
 import { Toaster } from "sonner";
 import ProtectedRoute from "./utils/ProtectedRoute";
@@ -60,40 +60,44 @@ function SessionWatcher() {
 
 function AppRoutes() {
   const { theme } = useTheme();
+  const location = useLocation();
+  const routeKey = `${location.pathname}${location.search}`;
 
   return (
     <>
       <SessionWatcher />
       <Toaster richColors closeButton position="top-right" theme={theme} duration={2800} />
-      <Suspense fallback={<PageLoader />}>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
+      <ErrorBoundary resetKey={routeKey}>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
 
-          <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
-            <Route path="/" element={<Home />} />
-            <Route path="/feed" element={<Navigate to="/community" replace />} />
-            <Route path="/community" element={<Community />} />
-            <Route path="/explore" element={<Explore />} />
-            <Route path="/questions" element={<Questions />} />
-            <Route path="/questions/ask" element={<AskQuestion />} />
-            <Route path="/questions/:id" element={<QuestionDetails />} />
-            <Route path="/projects" element={<Projects />} />
-            <Route path="/projects/:id/edit" element={<EditProject />} />
-            <Route path="/projects/:id" element={<ProjectDetails />} />
-            <Route path="/profile/:id" element={<Profile />} />
-            <Route path="/notifications" element={<Notifications />} />
-            <Route path="/create" element={<CreatePost />} />
-            <Route path="/post/:id" element={<PostDetail />} />
-            <Route path="/saved" element={<SavedPosts />} />
-            <Route path="/my-posts" element={<MyPosts />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route path="/search" element={<SearchResults />} />
-            <Route path="/help" element={<Help />} />
-            <Route path="*" element={<NotFound />} />
-          </Route>
-        </Routes>
-      </Suspense>
+            <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
+              <Route path="/" element={<Home />} />
+              <Route path="/feed" element={<Navigate to="/community" replace />} />
+              <Route path="/community" element={<Community />} />
+              <Route path="/explore" element={<Explore />} />
+              <Route path="/questions" element={<Questions />} />
+              <Route path="/questions/ask" element={<AskQuestion />} />
+              <Route path="/questions/:id" element={<QuestionDetails />} />
+              <Route path="/projects" element={<Projects />} />
+              <Route path="/projects/:id/edit" element={<EditProject />} />
+              <Route path="/projects/:id" element={<ProjectDetails />} />
+              <Route path="/profile/:id" element={<Profile />} />
+              <Route path="/notifications" element={<Notifications />} />
+              <Route path="/create" element={<CreatePost />} />
+              <Route path="/post/:id" element={<PostDetail />} />
+              <Route path="/saved" element={<SavedPosts />} />
+              <Route path="/my-posts" element={<MyPosts />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="/search" element={<SearchResults />} />
+              <Route path="/help" element={<Help />} />
+              <Route path="*" element={<NotFound />} />
+            </Route>
+          </Routes>
+        </Suspense>
+      </ErrorBoundary>
     </>
   );
 }
