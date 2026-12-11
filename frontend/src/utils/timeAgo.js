@@ -1,23 +1,22 @@
 export default function timeAgo(date) {
-  const seconds = Math.floor((new Date() - new Date(date)) / 1000);
+  if (!date) return "";
+  const timestamp = new Date(date).getTime();
+  if (!Number.isFinite(timestamp)) return "";
 
-  const intervals = {
-    year: 31536000,
-    month: 2592000,
-    week: 604800,
-    day: 86400,
-    hour: 3600,
-    minute: 60
-  };
+  const seconds = Math.round((timestamp - Date.now()) / 1000);
+  const absSeconds = Math.abs(seconds);
+  const units = [
+    ["year", 31536000],
+    ["month", 2592000],
+    ["week", 604800],
+    ["day", 86400],
+    ["hour", 3600],
+    ["minute", 60],
+  ];
 
-  for (const key in intervals) {
-    const value = intervals[key];
-    const count = Math.floor(seconds / value);
-
-    if (count >= 1) {
-      return `${count} ${key}${count > 1 ? "s" : ""} ago`;
-    }
+  const formatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  for (const [unit, length] of units) {
+    if (absSeconds >= length) return formatter.format(Math.round(seconds / length), unit);
   }
-
-  return "Just now";
+  return "just now";
 }

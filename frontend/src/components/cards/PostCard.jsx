@@ -1,269 +1,337 @@
-import { useEffect, useState } from "react";
-import { motion, AnimatePresence } from "motion/react";
-import API from "../../api/axios";
-import { Heart, MessageCircle, Share2, MoreHorizontal, Edit3, Trash2 } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { toast } from "sonner";
-import LikesModal from "../modals/LikesModal";
+import {
+  Bookmark,
+  ExternalLink,
+  Heart,
+  MessageCircle,
+  MoreHorizontal,
+  Pencil,
+  Share2,
+  Trash2,
+} from "lucide-react";
+import { posts as postsService } from "../../api/services";
+import { invalidateQueries } from "../../api/queryCache";
+import { useBookmarks } from "../../context/BookmarksContext";
+import { useOutsideClick } from "../../hooks/useOutsideClick";
+import { cx } from "../../utils/cx";
+import { formatCount, getUsername, hostnameFromUrl, safeExternalUrl } from "../../utils/format";
+import { getErrorMessage } from "../../utils/apiError";
+import { getId, isPostLiked, normalizeLikedUsers, postExcerpt } from "../../utils/postHelpers";
+import timeAgo from "../../utils/timeAgo";
+import Avatar from "../ui/Avatar";
+import { Badge } from "../ui/Badge";
+import { IconButton } from "../ui/Button";
 import CommentsModal from "../modals/CommentsModal";
 import EditPostModal from "../modals/EditPostModal";
-import timeAgo from "../../utils/timeAgo";
-import { normalizeLikeIds, normalizeLikedUsers, isPostLiked } from "../../utils/postHelpers";
+import LikesModal from "../modals/LikesModal";
+import MarkdownContent from "../feed/MarkdownContent";
+import TagList from "../feed/TagList";
 
-export default function PostCard({ post, refresh, onPostUpdate, onPostDelete }) {
-  const [isLiking, setIsLiking] = useState(false);
-  const authUser = useSelector((s) => s.user.user);
-  const [localLikes, setLocalLikes] = useState(() => normalizeLikeIds(post.likes));
-  const [localLikedUsers, setLocalLikedUsers] = useState(() => normalizeLikedUsers(post.likes, post.likedUsers));
-  const [localComments, setLocalComments] = useState(post.comments || []);
-  const [modals, setModals] = useState({ likes: false, comments: false, edit: false });
+function PostCard({ post, refresh, onPostUpdate, onPostDelete }) {
+  const authUser = useSelector((state) => state.user.user);
+  const { isBookmarked, toggleBookmark } = useBookmarks();
+
+  const [likes, setLikes] = useState(post.likes || []);
+  const [likedUsers, setLikedUsers] = useState(() => normalizeLikedUsers(post.likes, post.likedUsers));
+  const [comments, setComments] = useState(post.comments || []);
+  const [liked, setLiked] = useState(
+    () => post.viewerHasLiked ?? isPostLiked(post.likes, authUser?._id)
+  );
+  const [liking, setLiking] = useState(false);
+  const [bookmarking, setBookmarking] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [modals, setModals] = useState({ likes: false, comments: false, edit: false });
+  const optionsRef = useRef(null);
+
+  const closeOptions = useCallback(() => setOptionsOpen(false), []);
+  useOutsideClick(optionsRef, closeOptions, optionsOpen);
 
   useEffect(() => {
-    setLocalLikes(normalizeLikeIds(post.likes));
-    setLocalLikedUsers(normalizeLikedUsers(post.likes, post.likedUsers));
-    setLocalComments(post.comments || []);
-  }, [post._id, post.likes, post.comments, post.likedUsers]);
+    const nextLikes = post.likes || [];
+    setLikes(nextLikes);
+    setLikedUsers(normalizeLikedUsers(nextLikes, post.likedUsers));
+    setComments(post.comments || []);
+    setLiked(post.viewerHasLiked ?? isPostLiked(nextLikes, authUser?._id));
+  }, [post._id, post.likes, post.likedUsers, post.comments, post.viewerHasLiked, authUser?._id]);
 
-  const author = post.author || {
-    _id: "unknown",
-    name: "Anonymous",
-    avatar: "https://ui-avatars.com/api/?name=User",
-  };
+  const author = post.author || { name: "Community member", headline: "Developer" };
+  const authorId = author._id && author._id !== "unknown" ? author._id : null;
+  const isOwner = Boolean(authUser?._id && authorId === String(authUser._id));
+  const saved = isBookmarked(post._id);
+  const mediaUrl = safeExternalUrl(post.video || post.image);
+  const isVideo = Boolean(post.video || (typeof post.image === "string" && /\.mp4($|\?)/i.test(post.image)));
+  const resourceUrl = safeExternalUrl(post.link);
 
-  const isOwner = authUser?._id === author._id;
-  const isLiked = isPostLiked(localLikes, authUser?._id);
+  const displayTags = useMemo(() => {
+    if (post.tags?.length) return post.tags;
+    return [...new Set([...String(post.content || "").matchAll(/(?:^|\s)#([\p{L}\p{N}._+-]{2,28})/gu)].map((match) => match[1]))].slice(0, 6);
+  }, [post.tags, post.content]);
 
-  const handleLike = async (e) => {
-    e?.preventDefault?.();
-    e?.stopPropagation?.();
-    if (isLiking || !authUser?._id) return;
+  const toggleModal = useCallback((name, value) => {
+    setModals((previous) => ({ ...previous, [name]: value }));
+  }, []);
 
-    const prevLikes = localLikes;
-    const prevLikedUsers = localLikedUsers;
+  const handleLike = useCallback(async () => {
+    if (liking || !authUser?._id) return;
+    const previous = { likes, likedUsers, liked };
+    const nextLiked = !liked;
+    const optimisticLikes = nextLiked
+      ? [...likes, authUser._id]
+      : likes.filter((like) => getId(like) !== String(authUser._id));
+
+    setLiking(true);
+    setLiked(nextLiked);
+    setLikes(optimisticLikes);
 
     try {
-      setIsLiking(true);
-      setLocalLikes((prev) =>
-        isPostLiked(prev, authUser._id)
-          ? prev.filter((id) => id !== authUser._id)
-          : [...prev, authUser._id]
-      );
-
-      const { data } = await API.put(`/posts/like/${post._id}`);
-      const updatedPost = data?.post;
-      if (updatedPost) {
-        setLocalLikes(normalizeLikeIds(updatedPost.likes));
-        setLocalLikedUsers(normalizeLikedUsers(updatedPost.likes, post.likedUsers));
-        onPostUpdate?.(updatedPost);
-      }
-    } catch (err) {
-      setLocalLikes(prevLikes);
-      setLocalLikedUsers(prevLikedUsers);
-      toast.error("Failed to update like");
+      const result = await postsService.like(post._id);
+      const updated = result.post || {};
+      const nextLikes = updated.likes || optimisticLikes;
+      setLikes(nextLikes);
+      setLikedUsers(normalizeLikedUsers(nextLikes, likedUsers));
+      setLiked(Boolean(result.liked ?? updated.viewerHasLiked ?? nextLiked));
+      onPostUpdate?.({ ...post, likes: nextLikes, viewerHasLiked: result.liked ?? nextLiked });
+    } catch (error) {
+      setLikes(previous.likes);
+      setLikedUsers(previous.likedUsers);
+      setLiked(previous.liked);
+      toast.error(getErrorMessage(error, "Could not update like"));
     } finally {
-      setIsLiking(false);
+      setLiking(false);
     }
-  };
+  }, [authUser?._id, liked, likedUsers, liking, likes, onPostUpdate, post]);
 
-  const deletePost = async () => {
+  const syncUpdatedPost = useCallback(
+    (updated) => {
+      if (!updated) return;
+      const nextLikes = updated.likes || likes;
+      setLikes(nextLikes);
+      setLikedUsers(normalizeLikedUsers(nextLikes, likedUsers));
+      setLiked(updated.viewerHasLiked ?? isPostLiked(nextLikes, authUser?._id));
+      if (updated.comments) setComments(updated.comments);
+      onPostUpdate?.({ ...post, ...updated });
+    },
+    [authUser?._id, likedUsers, likes, onPostUpdate, post]
+  );
+
+  const handleCommentsChange = useCallback(
+    (nextComments) => {
+      setComments(nextComments);
+      onPostUpdate?.({ ...post, comments: nextComments });
+    },
+    [onPostUpdate, post]
+  );
+
+  const handleDelete = useCallback(async () => {
     if (!window.confirm("Remove this post permanently?")) return;
     try {
-      await API.delete(`/posts/delete/${post._id}`);
+      await postsService.remove(post._id);
       onPostDelete?.(post._id);
-      if (!onPostDelete && typeof refresh === "function") refresh(true);
-      toast.success("Post deleted");
-    } catch {
-      toast.error("Failed to delete post");
+      if (!onPostDelete) refresh?.();
+      invalidateQueries("posts:feed");
+      invalidateQueries("posts:saved");
+      invalidateQueries("meta:");
+      toast.success("Post removed");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not delete post"));
     }
-  };
+  }, [onPostDelete, post._id, refresh]);
 
-  const toggleModal = (name, value) => setModals((prev) => ({ ...prev, [name]: value }));
-
-  const handlePostUpdate = (updatedPost) => {
-    if (updatedPost?.likes) {
-      setLocalLikes(normalizeLikeIds(updatedPost.likes));
-      setLocalLikedUsers(normalizeLikedUsers(updatedPost.likes, post.likedUsers));
+  const handleBookmark = useCallback(async () => {
+    if (bookmarking) return;
+    setBookmarking(true);
+    try {
+      await toggleBookmark(post._id);
+    } finally {
+      setBookmarking(false);
     }
-    if (updatedPost?.comments) setLocalComments(updatedPost.comments);
-    onPostUpdate?.(updatedPost);
-  };
+  }, [bookmarking, post._id, toggleBookmark]);
+
+  const handleShare = useCallback(async () => {
+    const url = `${window.location.origin}/post/${post._id}`;
+    const title = post.title || postExcerpt(post, 70) || "DevHub post";
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, url });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        toast.success("Post link copied");
+      } else {
+        window.prompt("Copy this post link", url);
+      }
+    } catch (error) {
+      if (error?.name !== "AbortError") toast.error("Could not share this post");
+    }
+  }, [post]);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.35, ease: "easeOut" }}
-      whileHover={{ y: -2, boxShadow: "0 20px 40px -12px rgba(99,102,241,0.25)" }}
-      className="bg-slate-800/50 border border-slate-700/50 rounded-2xl overflow-hidden backdrop-blur-sm transition-colors duration-300 hover:border-indigo-500/40"
-    >
-      {/* Header */}
-      <div className="p-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Link to={`/profile/${author._id}`}>
-            <motion.img
-              whileHover={{ scale: 1.08 }}
-              src={author.avatar}
-              alt={author.name}
-              className="w-10 h-10 rounded-full object-cover ring-2 ring-indigo-500/30"
-            />
-          </Link>
-          <div>
-            <Link
-              to={`/profile/${author._id}`}
-              className="font-semibold text-white text-sm hover:text-indigo-400 transition-colors"
-            >
-              {author.name}
+    <article className="post-card">
+      <header className="flex items-start justify-between gap-3 p-4 pb-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {authorId ? (
+            <Link to={`/profile/${authorId}`} aria-label={`View ${author.name}'s profile`}>
+              <Avatar src={author.avatar} name={author.name} size={40} />
             </Link>
-            <p className="text-[11px] text-slate-500 font-medium uppercase tracking-wider">
-              {timeAgo(post.createdAt)}
+          ) : (
+            <Avatar name={author.name} size={40} />
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2">
+              {authorId ? (
+                <Link to={`/profile/${authorId}`} className="truncate text-sm font-bold text-ink hover:text-brand">
+                  {author.name}
+                </Link>
+              ) : (
+                <span className="text-sm font-bold text-ink">{author.name}</span>
+              )}
+              {post.kind === "resource" && <Badge tone="brand">Resource</Badge>}
+            </div>
+            <p className="truncate text-xs text-muted">
+              {author.headline || author.skills?.[0] || "Developer"} · {getUsername(author)} · {timeAgo(post.createdAt)}
             </p>
           </div>
         </div>
 
         {isOwner && (
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setOptionsOpen(!optionsOpen)}
-              className="p-2 text-slate-500 hover:text-white hover:bg-white/10 rounded-full transition-colors"
-            >
-              <MoreHorizontal size={20} />
-            </button>
-
-            <AnimatePresence>
-              {optionsOpen && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.92, y: -6 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.92, y: -6 }}
-                  transition={{ duration: 0.15 }}
-                  className="absolute right-0 mt-2 w-44 bg-slate-900/95 border border-slate-700/50 shadow-2xl rounded-xl z-50 py-1 overflow-hidden backdrop-blur-xl"
+          <div ref={optionsRef} className="relative shrink-0">
+            <IconButton label="Post options" onClick={() => setOptionsOpen((value) => !value)} aria-expanded={optionsOpen}>
+              <MoreHorizontal size={18} />
+            </IconButton>
+            {optionsOpen && (
+              <div className="dropdown right-0 top-[calc(100%+6px)] w-40">
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    toggleModal("edit", true);
+                  }}
                 >
-                  <button
-                    type="button"
-                    onClick={() => { toggleModal("edit", true); setOptionsOpen(false); }}
-                    className="flex items-center gap-2 w-full px-4 py-2.5 text-sm text-slate-300 hover:bg-indigo-500/10 hover:text-indigo-400 transition-colors"
-                  >
-                    <Edit3 size={16} /> Edit Post
-                  </button>
-                  <button
-                    type="button"
-                    onClick={deletePost}
-                    className="flex items-center gap-2 w-full px-4 py-2.5 text-sm text-rose-400 hover:bg-rose-500/10 transition-colors"
-                  >
-                    <Trash2 size={16} /> Delete
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                  <Pencil size={15} /> Edit post
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item dropdown-item-danger"
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    handleDelete();
+                  }}
+                >
+                  <Trash2 size={15} /> Delete post
+                </button>
+              </div>
+            )}
           </div>
         )}
-      </div>
+      </header>
 
-      {/* Content */}
       <div className="px-4 pb-3">
-        <p className="text-slate-200 text-[15px] leading-relaxed whitespace-pre-wrap">
-          {post.content}
-        </p>
+        {post.title && <h2 className="mb-2 text-lg font-bold tracking-[-0.015em] text-ink">{post.title}</h2>}
+        {post.content && <MarkdownContent content={post.content} />}
+
+        {resourceUrl && (
+          <a
+            href={resourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-surface2 p-3 transition-colors hover:border-brandborder"
+          >
+            <span className="min-w-0">
+              <span className="block text-xs font-semibold text-ink">Shared resource</span>
+              <span className="block truncate text-xs text-muted">{hostnameFromUrl(resourceUrl)}</span>
+            </span>
+            <ExternalLink size={16} className="shrink-0 text-brand" />
+          </a>
+        )}
+
+        {displayTags.length > 0 && <TagList tags={displayTags} basePath="/community" className="mt-3" />}
       </div>
 
-      {/* Media */}
-      {post.image && (
-        <div className="bg-slate-900/50 border-y border-slate-700/30 flex justify-center">
-          {post.image.includes(".mp4") ? (
-            <video controls className="w-full max-h-[500px]">
-              <source src={post.image} type="video/mp4" />
-            </video>
+      {mediaUrl && (
+        <div className="border-y border-line bg-surface2">
+          {isVideo ? (
+            <video src={mediaUrl} controls preload="metadata" playsInline className="max-h-[520px] w-full bg-black object-contain" />
           ) : (
             <img
-              src={post.image}
-              alt="post"
-              className="w-full h-auto max-h-[500px] object-contain"
+              src={mediaUrl}
+              alt={post.title || "Post attachment"}
+              loading="lazy"
+              decoding="async"
+              className="max-h-[520px] w-full object-cover"
             />
           )}
         </div>
       )}
 
-      {/* Footer */}
-      <div className="p-3">
-        <div className="flex items-center justify-between mb-3 px-1">
-          <button
-            type="button"
-            onClick={() => toggleModal("likes", true)}
-            className="text-xs font-semibold text-slate-500 hover:text-indigo-400 transition-colors"
-          >
-            {localLikes.length} {localLikes.length === 1 ? "Like" : "Likes"}
+      <footer className="p-3">
+        <div className="mb-2 flex items-center justify-between px-1 text-xs text-muted">
+          <button type="button" onClick={() => toggleModal("likes", true)} className="hover:text-brand">
+            {formatCount(likes.length)} {likes.length === 1 ? "like" : "likes"}
           </button>
-          <button
-            type="button"
-            onClick={() => toggleModal("comments", true)}
-            className="text-xs font-semibold text-slate-500 hover:text-indigo-400 transition-colors"
-          >
-            {localComments.length} {localComments.length === 1 ? "Comment" : "Comments"}
+          <button type="button" onClick={() => toggleModal("comments", true)} className="hover:text-brand">
+            {formatCount(comments.length)} {comments.length === 1 ? "comment" : "comments"}
           </button>
         </div>
-
-        <div className="flex gap-2">
-          <motion.button
+        <div className="flex flex-wrap items-center gap-1 border-t border-line pt-2">
+          <button
             type="button"
             onClick={handleLike}
-            disabled={isLiking}
-            whileTap={{ scale: 0.94 }}
-            className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200 ${
-              isLiked
-                ? "bg-rose-500/15 text-rose-400 ring-1 ring-rose-500/30"
-                : "text-slate-400 hover:bg-white/5 hover:text-white"
-            }`}
+            disabled={liking}
+            aria-pressed={liked}
+            className={cx("post-action flex-1", liked && "post-action-active")}
           >
-            <Heart size={19} fill={isLiked ? "currentColor" : "none"} className={isLiking ? "animate-pulse" : ""} />
-            {isLiked ? "Liked" : "Like"}
-          </motion.button>
-
-          <motion.button
+            <Heart size={17} fill={liked ? "currentColor" : "none"} />
+            <span className="hidden sm:inline">{liked ? "Liked" : "Like"}</span>
+          </button>
+          <button type="button" onClick={() => toggleModal("comments", true)} className="post-action flex-1">
+            <MessageCircle size={17} />
+            <span className="hidden sm:inline">Comment</span>
+          </button>
+          <button type="button" onClick={handleShare} className="post-action flex-1">
+            <Share2 size={17} />
+            <span className="hidden sm:inline">Share</span>
+          </button>
+          <button
             type="button"
-            onClick={() => toggleModal("comments", true)}
-            whileTap={{ scale: 0.94 }}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-white/5 hover:text-white transition-all duration-200"
+            onClick={handleBookmark}
+            disabled={bookmarking}
+            aria-pressed={saved}
+            title={saved ? "Remove bookmark" : "Save post"}
+            className={cx("post-action", saved && "post-action-active")}
           >
-            <MessageCircle size={19} />
-            Comment
-          </motion.button>
-
-          <motion.button
-            type="button"
-            onClick={() => {
-              const url = `${window.location.origin}/post/${post._id}`;
-              navigator.clipboard.writeText(url);
-              toast.success("Link copied!");
-            }}
-            whileTap={{ scale: 0.94 }}
-            className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-white/5 hover:text-white transition-all duration-200"
-          >
-            <Share2 size={19} />
-            Share
-          </motion.button>
+            <Bookmark size={17} fill={saved ? "currentColor" : "none"} />
+            <span className="sr-only">{saved ? "Remove bookmark" : "Save post"}</span>
+          </button>
         </div>
-      </div>
+      </footer>
 
-      {modals.likes && <LikesModal likes={localLikedUsers} close={() => toggleModal("likes", false)} />}
+      {modals.likes && (
+        <LikesModal likes={likedUsers} close={() => toggleModal("likes", false)} />
+      )}
       {modals.comments && (
         <CommentsModal
           post={post}
-          initialComments={localComments}
-          onCommentsChange={setLocalComments}
-          onPostUpdate={handlePostUpdate}
+          initialComments={comments}
+          onCommentsChange={handleCommentsChange}
+          onPostUpdate={syncUpdatedPost}
           close={() => toggleModal("comments", false)}
         />
       )}
       {modals.edit && (
         <EditPostModal
           post={post}
-          refresh={() => typeof refresh === "function" && refresh(true)}
           close={() => toggleModal("edit", false)}
+          onSaved={(updated) => {
+            syncUpdatedPost(updated);
+            toggleModal("edit", false);
+          }}
         />
       )}
-    </motion.div>
+    </article>
   );
 }
+
+export default memo(PostCard);

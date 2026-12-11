@@ -1,104 +1,99 @@
-import React from "react";
-import { motion } from "motion/react";
-import { FiEdit2, FiTrash2, FiPlay, FiHeart, FiMessageCircle } from "react-icons/fi";
-import API from "../../api/axios";
+import { useCallback } from "react";
+import { Code2, Heart, MessageCircle, Pencil, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { posts as postsService } from "../../api/services";
+import { invalidateQueries } from "../../api/queryCache";
+import { getErrorMessage } from "../../utils/apiError";
+import { formatCount, safeExternalUrl } from "../../utils/format";
+import { postExcerpt } from "../../utils/postHelpers";
+import timeAgo from "../../utils/timeAgo";
+import { Badge } from "../ui/Badge";
+import { IconButton } from "../ui/Button";
+import TagList from "../feed/TagList";
 
 export default function PostGridItem({ post, onOpen, isOwner, refresh, onPostDelete }) {
+  const mediaUrl = safeExternalUrl(post.video || post.image);
+  const isVideo = Boolean(post.video || (typeof post.image === "string" && /\.mp4($|\?)/i.test(post.image)));
+  const hasCode = String(post.content || "").includes("```");
 
-  const handleDelete = async (e) => {
-    e.stopPropagation();
-    if (!window.confirm("Are you sure?")) return;
+  const handleDelete = useCallback(async (event) => {
+    event.stopPropagation();
+    if (!window.confirm("Remove this post permanently?")) return;
     try {
-      await API.delete(`/posts/delete/${post._id}`);
+      await postsService.remove(post._id);
       onPostDelete?.(post._id);
-      if (!onPostDelete && typeof refresh === "function") refresh(true);
-      toast.success("Post deleted!");
-    } catch {
-      toast.error("Delete failed");
+      if (!onPostDelete) refresh?.(true);
+      invalidateQueries("posts:feed");
+      invalidateQueries("meta:");
+      toast.success("Post removed");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not delete post"));
     }
-  };
+  }, [onPostDelete, post._id, refresh]);
 
-  const handleEditClick = (e) => {
-    e.stopPropagation();
-    onOpen();
+  const handleEdit = (event) => {
+    event.stopPropagation();
+    onOpen?.();
   };
-
-  const thumb = post.image || post.video || "https://placehold.co/600x400/1e293b/6366f1?text=Post";
-  const isVideo = post.video || (typeof post.image === "string" && post.image.includes(".mp4"));
 
   return (
-    <motion.div
-      className="group relative cursor-pointer overflow-hidden rounded-2xl bg-slate-800/50 border border-slate-700/40 aspect-square"
+    <article
+      role="button"
+      tabIndex={0}
       onClick={onOpen}
-      whileHover={{ scale: 1.02 }}
-      transition={{ duration: 0.2 }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen?.();
+        }
+      }}
+      className="panel panel-hover group flex min-h-[230px] cursor-pointer flex-col overflow-hidden"
+      aria-label={`Open post: ${post.title || postExcerpt(post, 60)}`}
     >
-      {isVideo ? (
-        <video
-          src={thumb}
-          className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
-          muted
-          playsInline
-        />
+      {mediaUrl ? (
+        <div className="relative h-32 overflow-hidden border-b border-line bg-surface2">
+          {isVideo ? (
+            <>
+              <video src={mediaUrl} muted preload="metadata" playsInline className="h-full w-full object-cover" />
+              <span className="absolute left-3 top-3 rounded-lg bg-surface p-1.5 text-ink shadow-sm"><Play size={13} /></span>
+            </>
+          ) : (
+            <img src={mediaUrl} alt={post.title || "Post attachment"} loading="lazy" decoding="async" className="h-full w-full object-cover" />
+          )}
+        </div>
       ) : (
-        <img
-          src={thumb}
-          alt="post"
-          className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
-        />
-      )}
-
-      {/* Gradient Overlay */}
-      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-900/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-
-      {/* Video Indicator */}
-      {isVideo && (
-        <div className="absolute top-3 left-3 bg-slate-900/70 backdrop-blur-md border border-white/10 text-white p-2.5 rounded-xl shadow-xl">
-          <FiPlay size={16} fill="currentColor" />
+        <div className="cover-pattern flex h-20 shrink-0 items-center justify-center border-b border-line">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-surface text-brand">
+            {hasCode ? <Code2 size={17} /> : <MessageCircle size={17} />}
+          </span>
         </div>
       )}
 
-      {/* Owner Actions */}
-      {isOwner && (
-        <div className="absolute top-3 right-3 flex gap-1.5 translate-y-[-8px] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 transition-all duration-300">
-          <button
-            type="button"
-            onClick={handleEditClick}
-            className="p-2 bg-slate-900/80 backdrop-blur-md text-indigo-400 rounded-lg border border-indigo-500/30 hover:bg-indigo-600 hover:text-white transition-all"
-          >
-            <FiEdit2 size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={handleDelete}
-            className="p-2 bg-slate-900/80 backdrop-blur-md text-rose-400 rounded-lg border border-rose-500/30 hover:bg-rose-500 hover:text-white transition-all"
-          >
-            <FiTrash2 size={14} />
-          </button>
+      <div className="flex flex-1 flex-col p-4">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {post.kind === "resource" && <Badge tone="brand">Resource</Badge>}
+            <span className="text-[11px] text-faint">{timeAgo(post.createdAt)}</span>
+          </div>
+          {isOwner && (
+            <div className="flex gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
+              <IconButton label="Open post editor" onClick={handleEdit} className="h-8 w-8"><Pencil size={14} /></IconButton>
+              <IconButton label="Delete post" onClick={handleDelete} className="h-8 w-8 hover:text-danger"><Trash2 size={14} /></IconButton>
+            </div>
+          )}
         </div>
-      )}
 
-      {/* Stats */}
-      <div className="absolute bottom-3 left-3 flex gap-3 translate-y-[8px] opacity-0 group-hover:translate-y-0 group-hover:opacity-100 transition-all duration-300">
-        <div className="flex items-center gap-1.5 text-white font-bold text-sm drop-shadow-md">
-          <FiHeart size={16} className={post.likes?.length > 0 ? "fill-rose-500 text-rose-400" : ""} />
-          {post.likes?.length || 0}
-        </div>
-        <div className="flex items-center gap-1.5 text-white font-bold text-sm drop-shadow-md">
-          <FiMessageCircle size={16} />
-          {post.comments?.length || 0}
+        {post.title && <h3 className="line-clamp-2 text-sm font-bold text-ink">{post.title}</h3>}
+        <p className="mt-1 line-clamp-3 text-sm leading-6 text-muted">{postExcerpt(post, 190)}</p>
+
+        {post.tags?.length > 0 && <TagList tags={post.tags} limit={3} basePath="/community" className="mt-3" />}
+
+        <div className="mt-auto flex items-center gap-4 border-t border-line pt-3 text-xs text-muted">
+          <span className="inline-flex items-center gap-1"><Heart size={13} /> {formatCount(post.likes?.length)}</span>
+          <span className="inline-flex items-center gap-1"><MessageCircle size={13} /> {formatCount(post.comments?.length)}</span>
+          <span className="ml-auto text-brand">Open →</span>
         </div>
       </div>
-
-      {/* Caption */}
-      {post.caption && (
-        <div className="absolute bottom-10 left-3 right-3 opacity-0 group-hover:opacity-100 transition-all delay-75 duration-300">
-          <p className="text-slate-300 text-xs font-medium line-clamp-1 italic">
-            {post.caption}
-          </p>
-        </div>
-      )}
-    </motion.div>
+    </article>
   );
 }

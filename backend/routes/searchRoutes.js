@@ -1,9 +1,11 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
-import { searchUsers } from "../controllers/searchController.js";
+import { globalSearch, searchUsers } from "../controllers/searchController.js";
 
 const router = express.Router();
 
-router.get("/", authMiddleware, searchUsers);
+router.use(authMiddleware);
+router.get("/", globalSearch);
+router.get("/users", searchUsers);
 
 export default router;

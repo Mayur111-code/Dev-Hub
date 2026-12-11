@@ -1,12 +1,18 @@
 import express from "express";
-import { sendRequest, acceptRequest, rejectRequest, myRequests } from "../controllers/collabController.js";
+import {
+  acceptRequest,
+  myRequests,
+  rejectRequest,
+  sendRequest,
+} from "../controllers/collabController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-router.post("/send", authMiddleware, sendRequest);
-router.put("/accept/:id", authMiddleware, acceptRequest);
-router.put("/reject/:id", authMiddleware, rejectRequest);
-router.get("/my", authMiddleware, myRequests);
+router.use(authMiddleware);
+router.post("/send", sendRequest);
+router.put("/accept/:id", acceptRequest);
+router.put("/reject/:id", rejectRequest);
+router.get("/my", myRequests);
 
 export default router;

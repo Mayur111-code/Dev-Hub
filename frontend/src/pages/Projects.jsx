@@ -1,211 +1,134 @@
-import { useEffect, useState } from "react";
-import { motion } from "motion/react";
-import API from "../api/axios";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { FolderGit2, LayoutGrid, Plus, Search, SlidersHorizontal, X } from "lucide-react";
+import { posts as postsService, projects as projectsService } from "../api/services";
+import { usePaginatedQuery } from "../hooks/usePaginatedQuery";
+import { useDebouncedValue } from "../hooks/useDebouncedValue";
+import { useCachedQuery } from "../hooks/useCachedQuery";
+import { Button } from "../components/ui/Button";
+import { Field, Input, Select } from "../components/ui/Field";
+import PageHeader from "../components/ui/PageHeader";
+import Tabs from "../components/ui/Tabs";
+import { EmptyState, ErrorState, LoadingState } from "../components/ui/States";
+import LoadMore from "../components/ui/LoadMore";
+import TagList from "../components/feed/TagList";
 import ProjectCard from "../components/cards/ProjectCard";
 import CreateProjectModal from "../components/modals/CreateProjectModal";
-import { Plus, Rocket, Zap, Target } from "lucide-react";
+
+const tabs = [
+  { id: "latest", label: "Latest" },
+  { id: "popular", label: "Popular" },
+  { id: "collaboration", label: "Open to collaboration", icon: LayoutGrid },
+];
 
 export default function Projects() {
-  const [projects, setProjects] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [openCreate, setOpenCreate] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [term, setTerm] = useState(searchParams.get("q") || "");
+  const [createOpen, setCreateOpen] = useState(false);
+  const debouncedTerm = useDebouncedValue(term.trim(), 300);
+  const tag = searchParams.get("tag") || "";
+  const tab = ["latest", "popular", "collaboration"].includes(searchParams.get("tab")) ? searchParams.get("tab") : "latest";
+  const status = ["open", "in-progress", "completed"].includes(searchParams.get("status")) ? searchParams.get("status") : "";
+  const queryParam = searchParams.get("q") || "";
 
-  const loadProjects = async () => {
-    try {
-      const { data } = await API.get("/projects/all");
-      setProjects(data);
-    } catch (err) {
-      console.error("Error loading projects:", err);
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => setTerm(queryParam), [queryParam]);
+
+  const params = useMemo(() => {
+    const next = { sort: tab === "popular" ? "popular" : "latest", limit: 9 };
+    if (tab === "collaboration") next.lookingFor = "true";
+    if (status) next.status = status;
+    if (tag) next.tag = tag;
+    if (debouncedTerm) next.q = debouncedTerm;
+    return next;
+  }, [debouncedTerm, status, tab, tag]);
+
+  const serialized = JSON.stringify(params);
+  const stableParams = useMemo(() => JSON.parse(serialized), [serialized]);
+
+  const query = usePaginatedQuery({
+    key: `projects:list:${serialized}`,
+    loader: (page) => projectsService.all({ ...stableParams, page }),
+    ttl: 60_000,
+  });
+
+  const tagsQuery = useCachedQuery("posts:tags", () => postsService.trendingTags(), { ttl: 5 * 60_000, initialData: [] });
+  const tags = (Array.isArray(tagsQuery.data) ? tagsQuery.data : []).map((item) => item.tag || item);
+
+  const setParam = (key, value) => {
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setSearchParams(next, { replace: true });
   };
 
-  useEffect(() => {
-    loadProjects();
-  }, []);
-
-  if (loading)
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[80vh] bg-gradient-to-b from-slate-950 to-slate-900">
-        <motion.div 
-          animate={{ rotate: 360 }}
-          transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-          className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full mb-4"
-        />
-        <motion.p 
-          className="text-slate-400 font-semibold"
-          animate={{ opacity: [0.6, 1, 0.6] }}
-          transition={{ duration: 1.5, repeat: Infinity }}
-        >
-          Syncing projects…
-        </motion.p>
-      </div>
-    );
-
-  const activeProjects = projects.filter(p => p.status !== 'completed').length;
+  const clearFilters = () => {
+    setTerm("");
+    setSearchParams({}, { replace: true });
+  };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 pt-24 px-4 sm:px-6 max-w-7xl mx-auto pb-20">
-      
-      {/* HEADER SECTION */}
-      <motion.div 
-        className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12"
-        initial={{ opacity: 0, y: -20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-      >
-        <div>
-          <motion.div 
-            className="flex items-center gap-2 mb-3"
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.1 }}
-          >
-            <span className="px-3 py-1 bg-indigo-500/20 text-indigo-300 text-[10px] font-bold uppercase tracking-wider rounded-full border border-indigo-500/30 flex items-center gap-1">
-              <Zap size={12} /> Community Hub
-            </span>
-          </motion.div>
-          <motion.h1 
-            className="text-4xl sm:text-5xl font-black text-white tracking-tight"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.15 }}
-          >
-            Explore Projects
-          </motion.h1>
-          <motion.p 
-            className="text-slate-400 mt-3 max-w-md text-base"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.2 }}
-          >
-            Join innovative teams, contribute to open source, or start your own journey.
-          </motion.p>
+    <div className="page-container">
+      <PageHeader
+        eyebrow="Showcase"
+        title="Developer projects"
+        subtitle="Discover side projects, open source tools, portfolio builds, and teams looking for collaborators."
+        actions={<Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} /> Add project</Button>}
+      />
+
+      <section className="panel mb-5 p-4">
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_180px_180px_auto]">
+          <Field label="Search projects">
+            <div className="relative">
+              <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+              <Input value={term} onChange={(event) => setTerm(event.target.value)} placeholder="Search by title, description, or technology…" className="pl-9" />
+            </div>
+          </Field>
+          <Field label="Status">
+            <Select value={status} onChange={(event) => setParam("status", event.target.value)}>
+              <option value="">All statuses</option>
+              <option value="open">Open to collaborators</option>
+              <option value="in-progress">In progress</option>
+              <option value="completed">Completed</option>
+            </Select>
+          </Field>
+          <Field label="Technology">
+            <Input value={tag} onChange={(event) => setParam("tag", event.target.value)} placeholder="e.g. React" />
+          </Field>
+          <div className="flex items-end">
+            <Button variant="ghost" onClick={clearFilters} disabled={!term && !tag && !status && tab === "latest"}><X size={15} /> Clear</Button>
+          </div>
         </div>
+        <Tabs items={tabs} value={tab} onChange={(value) => setParam("tab", value === "latest" ? "" : value)} className="mt-4" />
+        {tags.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+            <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-muted"><SlidersHorizontal size={13} /> Technologies:</span>
+            <TagList tags={tags} limit={8} onSelect={(value) => setParam("tag", value === tag ? "" : value)} activeTag={tag} />
+          </div>
+        )}
+      </section>
 
-        <motion.div 
-          className="flex items-center gap-4"
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ delay: 0.1 }}
-        >
-          {/* Stats Card */}
-          <motion.div 
-            className="hidden lg:flex items-center gap-4 px-6 py-3 bg-slate-800/50 border border-slate-700/50 rounded-2xl"
-            whileHover={{ borderColor: "rgba(99, 102, 241, 0.3)" }}
-          >
-            <div>
-              <p className="text-xs font-bold text-slate-500 uppercase tracking-tighter">Total</p>
-              <motion.p 
-                className="text-2xl font-bold text-indigo-400"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: 0.3 }}
-              >
-                {projects.length}
-              </motion.p>
-            </div>
-            <div className="w-[1px] h-8 bg-slate-600"></div>
-            <div>
-              <p className="text-xs font-bold text-slate-500 uppercase tracking-tighter">Active</p>
-              <motion.p 
-                className="text-2xl font-bold text-emerald-400"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: 0.3 }}
-              >
-                {activeProjects}
-              </motion.p>
-            </div>
-          </motion.div>
-
-          <motion.button
-            onClick={() => setOpenCreate(true)}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-3.5 bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white font-bold rounded-2xl shadow-lg shadow-indigo-500/20 transition-all"
-            whileHover={{ y: -2, boxShadow: "0 20px 25px -5px rgba(99, 102, 241, 0.4)" }}
-            whileTap={{ scale: 0.95 }}
-          >
-            <Plus size={20} />
-            <span>New Project</span>
-          </motion.button>
-        </motion.div>
-      </motion.div>
-
-      {/* PROJECTS CONTENT */}
-      {projects.length === 0 ? (
-        <motion.div 
-          className="bg-gradient-to-br from-slate-800/50 to-slate-900/50 border border-slate-700/50 rounded-[32px] p-12 text-center"
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ type: "spring", stiffness: 100 }}
-        >
-          <motion.div 
-            className="w-24 h-24 bg-slate-800/50 rounded-full flex items-center justify-center mx-auto mb-6"
-            animate={{ y: [0, -10, 0] }}
-            transition={{ duration: 3, repeat: Infinity }}
-          >
-            <Rocket className="text-slate-500" size={48} />
-          </motion.div>
-          <h3 className="text-2xl font-bold text-white mb-2">The stage is empty</h3>
-          <p className="text-slate-400 mb-8 max-w-xs mx-auto">
-            Be the visionary who starts the first project in this community.
-          </p>
-          <motion.button
-            onClick={() => setOpenCreate(true)}
-            className="px-8 py-3 bg-indigo-600 text-white font-bold rounded-2xl hover:bg-indigo-500 transition-all"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-          >
-            Launch Project
-          </motion.button>
-        </motion.div>
+      {query.loading ? (
+        <LoadingState label="Loading projects…" />
+      ) : query.error ? (
+        <ErrorState onRetry={query.refresh} description="Projects could not be loaded." />
+      ) : query.items.length ? (
+        <>
+          <p className="mb-3 text-xs text-muted">{query.total} {query.total === 1 ? "project" : "projects"} found</p>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {query.items.map((project) => <ProjectCard key={project._id} project={project} />)}
+          </div>
+          {query.hasMore && <LoadMore onClick={query.loadMore} loading={query.loadingMore} label="Load more projects" />}
+        </>
       ) : (
-        <motion.div 
-          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 lg:gap-8"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ staggerChildren: 0.1 }}
-        >
-          {projects.map((p, idx) => (
-            <motion.div 
-              key={p._id}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: idx * 0.05 }}
-            >
-              <ProjectCard project={p} refresh={loadProjects} />
-            </motion.div>
-          ))}
-        </motion.div>
-      )}
-
-      {/* FOOTER STATS */}
-      {projects.length > 0 && (
-        <motion.div 
-          className="mt-16 flex flex-col items-center gap-4"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.5 }}
-        >
-          <motion.div 
-            className="h-[1px] w-20 bg-gradient-to-r from-transparent via-indigo-500/50 to-transparent"
-            animate={{ width: [80, 120, 80] }}
-            transition={{ duration: 3, repeat: Infinity }}
-          />
-          <p className="text-slate-400 text-sm font-medium flex items-center gap-2">
-            <Target size={16} /> End of discovery • {projects.length} {projects.length === 1 ? 'project' : 'projects'} found
-          </p>
-        </motion.div>
-      )}
-
-      {/* MODAL */}
-      {openCreate && (
-        <CreateProjectModal
-          close={() => setOpenCreate(false)}
-          refresh={loadProjects}
+        <EmptyState
+          icon={FolderGit2}
+          title="No projects match these filters"
+          description="Try another technology or publish a project you're proud of."
+          action={<Button variant="primary" className="mt-2" onClick={() => setCreateOpen(true)}>Add your project</Button>}
         />
       )}
+
+      <CreateProjectModal open={createOpen} close={() => setCreateOpen(false)} />
     </div>
   );
 }

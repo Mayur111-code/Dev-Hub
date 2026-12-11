@@ -1,193 +1,161 @@
-import { useState, useEffect } from "react";
-import API from "../../api/axios";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Github, ImagePlus, Link2, X } from "lucide-react";
 import { toast } from "sonner";
-import { AiOutlineClose, AiOutlineCamera, AiOutlineProject } from "react-icons/ai";
-import { Users, Tag, Text, ArrowRight } from "lucide-react";
+import { projects as projectsService, upload } from "../../api/services";
+import { invalidateQueries } from "../../api/queryCache";
+import { getErrorMessage } from "../../utils/apiError";
+import { normalizeList, safeExternalUrl } from "../../utils/format";
+import { Button } from "../ui/Button";
+import { Field, Input, Select, Textarea } from "../ui/Field";
+import Modal from "../ui/Modal";
 
-export default function CreateProjectModal({ close, refresh }) {
+export default function CreateProjectModal({ open, close }) {
+  const navigate = useNavigate();
+  const fileInputRef = useRef(null);
   const [title, setTitle] = useState("");
-  const [desc, setDesc] = useState("");
-  const [tags, setTags] = useState("");
-  const [teamSize, setTeamSize] = useState("");
+  const [description, setDescription] = useState("");
+  const [techStack, setTechStack] = useState("");
+  const [githubUrl, setGithubUrl] = useState("");
+  const [liveUrl, setLiveUrl] = useState("");
+  const [status, setStatus] = useState("open");
+  const [lookingFor, setLookingFor] = useState("");
+  const [teamSize, setTeamSize] = useState(3);
   const [file, setFile] = useState(null);
-  const [preview, setPreview] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [errors, setErrors] = useState({});
 
-  // Handle escape key
   useEffect(() => {
-    const handleEscape = (e) => { if (e.key === 'Escape') close(); };
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [close]);
+    return () => {
+      if (preview?.startsWith("blob:")) URL.revokeObjectURL(preview);
+    };
+  }, [preview]);
 
-  const handleFile = (e) => {
-    const f = e.target.files[0];
-    if (f) {
-      if (f.size > 5 * 1024 * 1024) return toast.error("Max 5MB allowed");
-      setFile(f);
-      setPreview(URL.createObjectURL(f));
-    }
+  const handleFile = (event) => {
+    const selected = event.target.files?.[0];
+    if (!selected) return;
+    if (!selected.type.startsWith("image/")) return toast.error("Choose an image file");
+    if (selected.size > 10 * 1024 * 1024) return toast.error("Cover images must be 10 MB or smaller");
+    setFile(selected);
+    setPreview(URL.createObjectURL(selected));
   };
 
-  const createProject = async () => {
-    if (!title.trim() || !desc.trim() || !teamSize) return toast.error("All fields are required");
-    setLoading(true);
-    try {
-      let imageUrl = null;
+  const validate = () => {
+    const next = {};
+    if (title.trim().length < 4) next.title = "Use at least 4 characters";
+    if (description.trim().length < 20) next.description = "Add at least 20 characters about the project";
+    if (!normalizeList(techStack).length) next.techStack = "Add at least one technology";
+    if (githubUrl.trim() && !safeExternalUrl(githubUrl.trim())) next.githubUrl = "Use a valid http or https URL";
+    if (liveUrl.trim() && !safeExternalUrl(liveUrl.trim())) next.liveUrl = "Use a valid http or https URL";
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  };
 
+  const handleSubmit = async () => {
+    if (!validate()) return;
+    setCreating(true);
+    try {
+      let coverUrl = "";
       if (file) {
-        const formData = new FormData();
-        formData.append("file", file);
-        const { data } = await API.post("/upload/file", formData);
-        imageUrl = data.url;
+        const result = await upload.file(file);
+        coverUrl = result.url;
       }
 
-      await API.post("/projects/create", {
-        title,
-        description: desc,
-        tags,
-        teamSize,
-        image: imageUrl,
+      const result = await projectsService.create({
+        title: title.trim(),
+        description: description.trim(),
+        techStack: normalizeList(techStack),
+        tags: normalizeList(techStack),
+        githubUrl: githubUrl.trim(),
+        liveUrl: liveUrl.trim(),
+        status,
+        rolesRequired: normalizeList(lookingFor),
+        teamSize: Number(teamSize),
+        image: coverUrl,
       });
 
-      toast.success("Project created successfully!");
-      if (typeof refresh === "function") refresh();
+      invalidateQueries("projects:");
+      invalidateQueries("meta:");
+      toast.success("Project published");
       close();
-    } catch (err) {
-      toast.error(err?.response?.data?.message || err?.response?.data?.error || "Failed to create project");
+      if (result.project?._id) navigate(`/projects/${result.project._id}`);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not create project"));
     } finally {
-      setLoading(false);
+      setCreating(false);
     }
   };
 
+  const footer = (
+    <>
+      <Button variant="ghost" onClick={close}>Cancel</Button>
+      <Button variant="primary" loading={creating} onClick={handleSubmit}>Publish project</Button>
+    </>
+  );
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 backdrop-blur-md bg-slate-950/60 transition-all duration-300">
-      
-      {/* MODAL CARD */}
-      <div className="bg-slate-900/90 border border-white/10 rounded-[2.5rem] w-full max-w-lg shadow-2xl relative overflow-hidden max-h-[95vh] flex flex-col">
-        
-        {/* TOP GLOW */}
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-1/2 h-1 bg-gradient-to-r from-transparent via-indigo-500 to-transparent shadow-[0_0_20px_rgba(99,102,241,0.8)]"></div>
+    <Modal open={open} onClose={close} title="Showcase a project" description="Add the context and links developers need to explore your work" size="lg" footer={footer}>
+      <div className="space-y-4">
+        <Field label="Project title" error={errors.title} htmlFor="project-title">
+          <Input id="project-title" data-autofocus value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Open source analytics dashboard" maxLength={120} />
+        </Field>
 
-        {/* HEADER */}
-        <div className="p-6 md:p-8 flex justify-between items-center border-b border-white/5 bg-white/5">
-          <div className="flex items-center gap-4">
-            <div className="p-3 bg-indigo-500/10 rounded-2xl border border-indigo-500/20">
-              <AiOutlineProject className="text-indigo-400 text-2xl" />
-            </div>
-            <div>
-              <h2 className="text-xl font-black text-white uppercase tracking-tight">New Project</h2>
-              <p className="text-slate-500 text-[10px] font-black uppercase tracking-widest">Expansion Protocol</p>
-            </div>
-          </div>
-          <button onClick={close} className="p-2 hover:bg-white/5 rounded-xl text-slate-500 hover:text-white transition-all">
-            <AiOutlineClose size={20} />
-          </button>
+        <Field label="Description" hint="Explain the problem, approach, and current state" error={errors.description} htmlFor="project-description">
+          <Textarea id="project-description" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What does this project do, and which technical decisions matter?" maxLength={2000} />
+        </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Technologies" hint="Comma separated" error={errors.techStack}>
+            <Input value={techStack} onChange={(event) => setTechStack(event.target.value)} placeholder="React, Node.js, MongoDB" />
+          </Field>
+          <Field label="Status">
+            <Select value={status} onChange={(event) => setStatus(event.target.value)}>
+              <option value="open">Open to collaborators</option>
+              <option value="in-progress">In progress</option>
+              <option value="completed">Completed</option>
+            </Select>
+          </Field>
         </div>
 
-        {/* CONTENT */}
-        <div className="p-6 md:p-8 overflow-y-auto space-y-6 scrollbar-hide">
-          
-          {/* THUMBNAIL UPLOAD */}
-          <div className="flex flex-col items-center group">
-            <label className="relative cursor-pointer">
-              <div className="w-32 h-32 rounded-[2rem] bg-slate-800 border-2 border-dashed border-white/10 flex items-center justify-center overflow-hidden group-hover:border-indigo-500/50 transition-all">
-                {preview ? (
-                  <img src={preview} className="w-full h-full object-cover" alt="Preview" />
-                ) : (
-                  <div className="text-center">
-                    <AiOutlineCamera className="text-slate-600 text-3xl mx-auto" />
-                    <span className="text-[9px] font-black text-slate-600 uppercase mt-2 block tracking-tighter">Upload Cover</span>
-                  </div>
-                )}
-              </div>
-              <input type="file" className="hidden" onChange={handleFile} accept="image/*" />
-              {preview && (
-                <div onClick={(e) => {e.preventDefault(); setPreview(null); setFile(null);}} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-lg shadow-lg hover:scale-110 transition-transform">
-                  <AiOutlineClose size={12} />
-                </div>
-              )}
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 gap-5">
-            {/* TITLE */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 ml-1">Mission Name</label>
-              <div className="relative">
-                <Text className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-600 w-4 h-4" />
-                <input
-                  type="text"
-                  className="w-full pl-11 pr-4 py-3 bg-slate-950/50 border border-white/5 rounded-2xl text-white outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all text-sm placeholder:text-slate-700"
-                  placeholder="e.g. Quantum Dashboard"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="GitHub repository" error={errors.githubUrl}>
+            <div className="relative">
+              <Github size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+              <Input value={githubUrl} onChange={(event) => setGithubUrl(event.target.value)} className="pl-9" placeholder="https://github.com/…" />
             </div>
-
-            {/* DESCRIPTION */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 ml-1">Briefing</label>
-              <textarea
-                rows="3"
-                className="w-full px-4 py-3 bg-slate-950/50 border border-white/5 rounded-2xl text-white outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all text-sm placeholder:text-slate-700 resize-none"
-                placeholder="What are we building?"
-                value={desc}
-                onChange={(e) => setDesc(e.target.value)}
-              />
+          </Field>
+          <Field label="Live demo" error={errors.liveUrl}>
+            <div className="relative">
+              <Link2 size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+              <Input value={liveUrl} onChange={(event) => setLiveUrl(event.target.value)} className="pl-9" placeholder="https://example.com" />
             </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              {/* TAGS */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 ml-1">Stack Tags</label>
-                <div className="relative">
-                  <Tag className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-600 w-4 h-4" />
-                  <input
-                    type="text"
-                    className="w-full pl-11 pr-4 py-3 bg-slate-950/50 border border-white/5 rounded-2xl text-white outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all text-sm placeholder:text-slate-700"
-                    placeholder="React, Node"
-                    value={tags}
-                    onChange={(e) => setTags(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {/* TEAM SIZE */}
-              <div className="space-y-1">
-                <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 ml-1">Unit Limit</label>
-                <div className="relative">
-                  <Users className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-600 w-4 h-4" />
-                  <input
-                    type="number"
-                    className="w-full pl-11 pr-4 py-3 bg-slate-950/50 border border-white/5 rounded-2xl text-white outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all text-sm"
-                    value={teamSize}
-                    onChange={(e) => setTeamSize(e.target.value)}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
+          </Field>
         </div>
 
-        {/* FOOTER BUTTONS */}
-        <div className="p-6 md:p-8 bg-white/5 border-t border-white/5 flex gap-3">
-          <button type="button" onClick={close} className="flex-1 py-4 text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 hover:text-white transition-colors">
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={createProject}
-            disabled={loading}
-            className="flex-[2] py-4 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white font-black uppercase tracking-[0.2em] text-[10px] rounded-2xl shadow-xl shadow-indigo-600/10 transition-all flex items-center justify-center gap-2 group"
-          >
-            {loading ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : (
-              <> Initiate Launch <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform" /> </>
-            )}
-          </button>
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_150px]">
+          <Field label="Looking for collaborators" hint="Optional — comma separated roles or skills">
+            <Input value={lookingFor} onChange={(event) => setLookingFor(event.target.value)} placeholder="Frontend developer, accessibility reviewer" />
+          </Field>
+          <Field label="Maximum team size">
+            <Input type="number" min="1" max="100" value={teamSize} onChange={(event) => setTeamSize(event.target.value)} />
+          </Field>
         </div>
+
+        <Field label="Cover image" hint="Optional · JPG, PNG, WebP, GIF or AVIF up to 10 MB">
+          <Button variant="secondary" onClick={() => fileInputRef.current?.click()}><ImagePlus size={15} /> Choose cover</Button>
+          <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
+        </Field>
+
+        {preview && (
+          <div className="relative overflow-hidden rounded-xl border border-line bg-surface2">
+            <img src={preview} alt="Project cover preview" className="h-44 w-full object-cover" />
+            <button type="button" onClick={() => { setFile(null); setPreview(""); }} className="absolute right-2 top-2 rounded-lg bg-surface p-1.5 text-danger shadow-sm" aria-label="Remove cover image">
+              <X size={15} />
+            </button>
+          </div>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }

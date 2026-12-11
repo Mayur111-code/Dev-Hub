@@ -1,159 +1,191 @@
 import User from "../model/User.js";
+import Post from "../model/Post.js";
+import asyncHandler from "../utils/asyncHandler.js";
 import createNotification from "../utils/createNotification.js";
-// UPDATE USER PROFILE (Cloudinary supported)
-export const updateProfile = async (req, res) => {
-  try {
-    const { name, bio, skills } = req.body;
+import uploadBufferToCloudinary from "../utils/uploadToCloudinary.js";
+import { populatePosts, presentPost } from "../utils/postPopulation.js";
+import {
+  cleanText,
+  isValidId,
+  normalizeList,
+  safeHttpUrl,
+} from "../utils/validation.js";
 
-    // If user uploaded new avatar (Cloudinary URL)
-    const avatarUrl = req.file ? req.file.path : null;
+const usernamePattern = /^[a-z0-9._-]{3,30}$/;
 
-    const user = await User.findById(req.user.id);
-    if (!user) return res.status(404).json({ message: "User not found" });
+export const updateProfile = asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const updates = {};
 
-    // Update fields only if provided
-    if (name) user.name = name;
-    if (bio) user.bio = bio;
-
-    // Skills can be array or comma-separated string
-    if (skills) {
-      if (Array.isArray(skills)) {
-        user.skills = skills;
-      } else {
-        user.skills = skills.split(",").map(s => s.trim());
-      }
-    }
-
-    // Update avatar if new one is uploaded
-    if (avatarUrl) {
-      user.avatar = avatarUrl;
-    }
-
-    await user.save();
-
-    res.json({
-      message: "Profile updated",
-      user
-    });
-
-  } catch (err) {
-    console.error("Error updating profile:", err);
-    res.status(500).json({ message: "Server error" });
+  if (body.name !== undefined) {
+    const name = cleanText(body.name, 80);
+    if (name.length < 2) return res.status(400).json({ message: "Name is too short" });
+    updates.name = name;
   }
-};
 
-// Get user by id (public)
-export const getUserById = async (req, res) => {
-  try {
-    const user = await User.findById(req.params.id).select("-password");
-    if (!user) return res.status(404).json({ message: "User not found" });
-    res.json(user);
-  } catch (err) {
-    console.error("Error getting user:", err);
-    res.status(500).json({ message: "Server error" });
+  if (body.username !== undefined) {
+    const username = cleanText(body.username, 30).toLowerCase();
+    if (username && !usernamePattern.test(username)) {
+      return res.status(400).json({ message: "Use 3–30 letters, numbers, dots, dashes or underscores" });
+    }
+    if (username) {
+      const taken = await User.exists({ username, _id: { $ne: req.user.id } });
+      if (taken) return res.status(409).json({ message: "Username is already taken" });
+    }
+    updates.username = username || undefined;
   }
-};
 
+  const textFields = {
+    headline: 120,
+    bio: 500,
+    location: 100,
+    experience: 1200,
+  };
 
-// Follow user
+  Object.entries(textFields).forEach(([field, maxLength]) => {
+    if (body[field] !== undefined) updates[field] = cleanText(body[field], maxLength);
+  });
 
+  const urlFields = ["website", "github", "linkedin", "avatar", "coverImage"];
+  urlFields.forEach((field) => {
+    if (body[field] !== undefined) updates[field] = safeHttpUrl(body[field]);
+  });
 
-export const followUser = async (req, res) => {
-  try {
-    const meId = req.user.id;
-    const toFollowId = req.params.id;
+  if (body.skills !== undefined) updates.skills = normalizeList(body.skills, 20, 40);
 
-    if (meId === toFollowId) {
-      return res.status(400).json({ message: "Cannot follow yourself" });
-    }
+  if (req.file?.buffer) {
+    updates.avatar = await uploadBufferToCloudinary(req.file.buffer, "devhub/avatars");
+  }
 
-    const me = await User.findById(meId);
-    const other = await User.findById(toFollowId);
+  if (updates.username === undefined) delete updates.username;
 
-    if (!other) return res.status(404).json({ message: "User not found" });
+  const user = await User.findByIdAndUpdate(
+    req.user.id,
+    { $set: updates },
+    { new: true, runValidators: true }
+  );
 
-    if (other.followers.includes(meId)) {
-      return res.status(400).json({ message: "Already following" });
-    }
+  if (!user) return res.status(404).json({ message: "User not found" });
+  return res.json({ message: "Profile updated", user });
+});
 
-    // Add follow
-    other.followers.push(meId);
-    me.following.push(toFollowId);
+export const getUserById = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid user ID" });
+  const user = await User.findById(req.params.id);
+  if (!user) return res.status(404).json({ message: "User not found" });
+  return res.json(user);
+});
 
-    await other.save();
-    await me.save();
+export const followUser = asyncHandler(async (req, res) => {
+  const meId = String(req.user.id);
+  const targetId = String(req.params.id);
 
-    // 🔥 CREATE FOLLOW NOTIFICATION
+  if (!isValidId(targetId)) return res.status(400).json({ message: "Invalid user ID" });
+  if (meId === targetId) return res.status(400).json({ message: "You cannot follow yourself" });
+
+  const target = await User.findById(targetId).select("followers").lean();
+  if (!target) return res.status(404).json({ message: "User not found" });
+
+  const alreadyFollowing = (target.followers || []).some((id) => String(id) === meId);
+
+  const [, updatedTarget] = await Promise.all([
+    User.findByIdAndUpdate(meId, { $addToSet: { following: targetId } }),
+    User.findByIdAndUpdate(
+      targetId,
+      { $addToSet: { followers: meId } },
+      { new: true }
+    ).select("followers"),
+  ]);
+
+  if (!alreadyFollowing) {
     await createNotification({
-      user: toFollowId,        // notification goes TO this user
-      sender: meId,            // user who followed
-      type: "follow",          // we added this type
-      postId: null,            // not from post
-      projectId: null
+      user: targetId,
+      sender: meId,
+      type: "follow",
     });
-
-    res.json({ 
-      message: "Followed", 
-      followersCount: other.followers.length 
-    });
-
-  } catch (err) {
-    console.error("Follow error:", err);
-    res.status(500).json({ message: "Server error" });
   }
-};
 
+  return res.json({
+    message: alreadyFollowing ? "Already following" : "Following",
+    following: true,
+    followersCount: updatedTarget?.followers?.length || 0,
+  });
+});
 
-// Unfollow user
-export const unfollowUser = async (req, res) => {
-  try {
-    const meId = req.user.id;
-    const toUnfollowId = req.params.id;
+export const unfollowUser = asyncHandler(async (req, res) => {
+  const meId = String(req.user.id);
+  const targetId = String(req.params.id);
 
-    if (meId === toUnfollowId) {
-      return res.status(400).json({ message: "Cannot unfollow yourself" });
-    }
+  if (!isValidId(targetId)) return res.status(400).json({ message: "Invalid user ID" });
+  if (meId === targetId) return res.status(400).json({ message: "You cannot unfollow yourself" });
 
-    const me = await User.findById(meId);
-    const other = await User.findById(toUnfollowId);
+  const [updatedTarget] = await Promise.all([
+    User.findByIdAndUpdate(
+      targetId,
+      { $pull: { followers: meId } },
+      { new: true }
+    ).select("followers"),
+    User.findByIdAndUpdate(meId, { $pull: { following: targetId } }),
+  ]);
 
-    if (!other) return res.status(404).json({ message: "User not found" });
+  return res.json({
+    message: "Unfollowed",
+    following: false,
+    followersCount: updatedTarget?.followers?.length || 0,
+  });
+});
 
-    other.followers = other.followers.filter((id) => id.toString() !== meId);
-    me.following = me.following.filter((id) => id.toString() !== toUnfollowId);
+export const getFollowers = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid user ID" });
+  const user = await User.findById(req.params.id)
+    .populate("followers", "name username avatar headline skills")
+    .select("followers")
+    .lean();
+  if (!user) return res.status(404).json({ message: "User not found" });
+  return res.json(user.followers || []);
+});
 
-    await other.save();
-    await me.save();
+export const getFollowing = asyncHandler(async (req, res) => {
+  if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid user ID" });
+  const user = await User.findById(req.params.id)
+    .populate("following", "name username avatar headline skills")
+    .select("following")
+    .lean();
+  if (!user) return res.status(404).json({ message: "User not found" });
+  return res.json(user.following || []);
+});
 
-    res.json({ message: "Unfollowed", followersCount: other.followers.length });
-  } catch (err) {
-    console.error("Unfollow error:", err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+export const getBookmarks = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user.id).select("bookmarks").lean();
+  if (!user) return res.status(404).json({ message: "User not found" });
 
-// Get followers list
-export const getFollowers = async (req, res) => {
-  try {
-    const user = await User.findById(req.params.id)
-      .populate("followers", "name avatar bio")
-      .select("followers");
-    res.json(user.followers);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+  const posts = await Post.find({ _id: { $in: user.bookmarks || [] } })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
 
-// Get following list
-export const getFollowing = async (req, res) => {
-  try {
-    const user = await User.findById(req.params.id)
-      .populate("following", "name avatar bio")
-      .select("following");
-    res.json(user.following);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error" });
-  }
-};
+  await populatePosts(posts);
+  return res.json(posts.map((post) => presentPost(post, req.user.id)));
+});
+
+export const toggleBookmark = asyncHandler(async (req, res) => {
+  const postId = String(req.params.postId);
+  if (!isValidId(postId)) return res.status(400).json({ message: "Invalid post ID" });
+
+  const postExists = await Post.exists({ _id: postId });
+  if (!postExists) return res.status(404).json({ message: "Post not found" });
+
+  const user = await User.findById(req.user.id).select("bookmarks").lean();
+  const ids = (user?.bookmarks || []).map(String);
+  const bookmarked = ids.includes(postId);
+  const operation = bookmarked
+    ? { $pull: { bookmarks: postId } }
+    : { $addToSet: { bookmarks: postId } };
+
+  await User.findByIdAndUpdate(req.user.id, operation);
+  const nextIds = bookmarked
+    ? ids.filter((id) => id !== postId)
+    : [...ids, postId];
+
+  return res.json({ bookmarked: !bookmarked, bookmarkIds: nextIds });
+});

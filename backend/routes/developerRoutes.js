@@ -1,10 +1,15 @@
-import express from 'express';
-import { getAllDevelopers, getDeveloperProfile } from '../controllers/developerController.js';
+import express from "express";
+import {
+  getAllDevelopers,
+  getDeveloperProfile,
+  getDeveloperSuggestions,
+} from "../controllers/developerController.js";
+import authMiddleware from "../middleware/authMiddleware.js";
 
+const router = express.Router();
 
- const router = express.Router();
+router.get("/all", getAllDevelopers);
+router.get("/suggestions", authMiddleware, getDeveloperSuggestions);
+router.get("/profile/:id", getDeveloperProfile);
 
- router.get("/all",getAllDevelopers);
- router.get("/profile/:id", getDeveloperProfile);
-
- export default router;
+export default router;
