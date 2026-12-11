@@ -141,9 +141,9 @@ export default function EditProfileModal({ open, user, close, onSaved }) {
     <Modal open={open} onClose={close} title="Edit developer profile" description="Build a clear identity around what you do and ship" size="lg" footer={footer}>
       <div className="space-y-5">
         <div className="relative overflow-hidden rounded-xl border border-line bg-surface2">
-          <div className="h-28 sm:h-36">
+          <div className="profile-cover">
             {coverPreview ? (
-              <img src={coverPreview} alt="Profile cover preview" className="h-full w-full object-cover" />
+              <img src={coverPreview} alt="Profile cover preview" />
             ) : (
               <div className="cover-pattern h-full w-full" />
             )}
@@ -162,7 +162,7 @@ export default function EditProfileModal({ open, user, close, onSaved }) {
             </button>
           )}
 
-          <div className="relative -mt-10 flex items-end gap-3 px-4 pb-4">
+          <div className="relative -mt-10 flex items-start gap-3 px-4 pb-4">
             <div className="relative">
               {avatarPreview ? (
                 <img src={avatarPreview} alt="Avatar preview" className="h-20 w-20 rounded-2xl border-4 border-surface object-cover" />
@@ -174,7 +174,7 @@ export default function EditProfileModal({ open, user, close, onSaved }) {
               </button>
               <input ref={avatarInputRef} type="file" accept="image/*" className="hidden" onChange={(event) => chooseImage(event, "avatar")} />
             </div>
-            <div className="pb-1">
+            <div className="pb-1 mt-11">
               <p className="text-sm font-bold text-ink">{form.name || "Developer"}</p>
               <p className="text-xs text-muted">{form.headline || "Add a professional headline"}</p>
             </div>
